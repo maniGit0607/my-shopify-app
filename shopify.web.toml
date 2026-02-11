@@ -1,4 +1,4 @@
-name = "my-shop-app"
+name = "store-performance"
 roles = ["frontend", "backend"]
 webhooks_path = "/webhooks/app/uninstalled"
 

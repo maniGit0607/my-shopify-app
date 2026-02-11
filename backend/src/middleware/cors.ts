@@ -13,6 +13,7 @@ export function corsMiddleware() {
         /.*\.shopify\.com$/,
         'http://localhost:5173',
         'http://localhost:3000',
+        /.*\.ngrok-free\.app$/,
       ];
 
       if (!origin) return '*'; // Allow requests with no origin (like from Postman)

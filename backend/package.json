@@ -1,5 +1,5 @@
 {
-  "name": "my-shopify-app-backend",
+  "name": "store-performance-backend",
   "version": "1.0.0",
   "description": "Hono backend for Shopify reporting app",
   "main": "src/index.ts",

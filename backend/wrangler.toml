@@ -1,4 +1,4 @@
-name = "my-shopify-app-backend"
+name = "store-performance-backend"
 main = "src/index.ts"
 compatibility_date = "2024-11-10"
 
@@ -11,12 +11,12 @@ id = "8e9d532191f5496ca9594a28fc6882bc"
 [[d1_databases]]
 binding = "ANALYTICS_DB"
 database_name = "shopify-analytics"
-database_id = "your-d1-database-id"  # Run: wrangler d1 create shopify-analytics
+database_id = "b1dcf36a-6e29-447a-9d31-49846ade1513"  # Run: wrangler d1 create shopify-analytics
 
 # Environment variables (set these with: wrangler secret put VARIABLE_NAME)
 [vars]
 SHOPIFY_API_KEY = "${SHOPIFY_API_KEY}"
-SHOPIFY_SCOPES = "read_orders,read_products"
+SHOPIFY_SCOPES = "read_orders,read_products,read_customers,write_products"
 APP_URL = "http://localhost:8787"  # For OAuth callback (update with cloudflared/production URL)
 FRONTEND_URL = "http://localhost:5173"  # Frontend URL for OAuth redirects
 

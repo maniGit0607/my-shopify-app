@@ -1,5 +1,5 @@
 {
-  "name": "my-shopify-app",
+  "name": "store-performance",
   "version": "1.0.0",
   "description": "Shopify reporting app with Hono backend and React frontend",
   "private": true,
