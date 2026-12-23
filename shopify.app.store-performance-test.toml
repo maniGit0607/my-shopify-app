@@ -1,0 +1,62 @@
+# Learn more about configuring your app at https://shopify.dev/docs/apps/tools/cli/configuration
+
+client_id = "9ac57e619655e007c3b9ec9449975f8b"
+name = "store-performance-test"
+application_url = "https://store-performance.pages.dev"
+embedded = true
+
+[build]
+automatically_update_urls_on_dev = true
+dev_store_url = "test-store-progress-2.myshopify.com"
+
+[access.admin]
+direct_api_mode = "online"
+embedded_app_direct_api_access = true
+
+[access_scopes]
+# Learn more at https://shopify.dev/docs/apps/tools/cli/configuration#access_scopes
+scopes = "read_customers,read_orders,write_products,write_orders"
+
+[auth]
+redirect_urls = [
+  "https://store-performance-backend.athivlabs.workers.dev/auth/callback"
+]
+
+[webhooks]
+api_version = "2026-10"
+
+  [[webhooks.subscriptions]]
+  topics = ["orders/create"]
+  uri = "https://store-performance-backend.athivlabs.workers.dev/webhooks/orders/create"
+
+  [[webhooks.subscriptions]]
+  topics = ["orders/updated"]
+  uri = "https://store-performance-backend.athivlabs.workers.dev/webhooks/orders/updated"
+
+  [[webhooks.subscriptions]]
+  topics = ["orders/cancelled"]
+  uri = "https://store-performance-backend.athivlabs.workers.dev/webhooks/orders/cancelled"
+
+  [[webhooks.subscriptions]]
+  topics = ["refunds/create"]
+  uri = "https://store-performance-backend.athivlabs.workers.dev/webhooks/refunds/create"
+
+  [[webhooks.subscriptions]]
+  topics = ["app_subscriptions/update"]
+  uri = "https://store-performance-backend.athivlabs.workers.dev/webhooks/app_subscriptions/update"
+
+  [[webhooks.subscriptions]]
+  compliance_topics = ["customers/data_request"]
+  uri = "https://store-performance-backend.athivlabs.workers.dev/webhooks/customers/data_request"
+
+  [[webhooks.subscriptions]]
+  compliance_topics = ["customers/redact"]
+  uri = "https://store-performance-backend.athivlabs.workers.dev/webhooks/customers/redact"
+
+  [[webhooks.subscriptions]]
+  compliance_topics = ["shop/redact"]
+  uri = "https://store-performance-backend.athivlabs.workers.dev/webhooks/shop/redact"
+
+
+[pos]
+embedded = false

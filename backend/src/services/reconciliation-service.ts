@@ -17,8 +17,6 @@ interface ShopifyCustomerEdge {
   node: {
     id: string;
     email: string;
-    firstName: string;
-    lastName: string;
     numberOfOrders: string;
     amountSpent: {
       amount: string;
@@ -51,6 +49,7 @@ interface ShopifyOrderEdge {
     id: string;
     name: string;
     createdAt: string;
+    processedAt: string | null;
     cancelledAt: string | null;
     cancelReason: string | null;
     displayFinancialStatus: string;
@@ -324,6 +323,7 @@ export class ReconciliationService {
               id
               name
               createdAt
+              processedAt
               cancelledAt
               cancelReason
               displayFinancialStatus
@@ -415,7 +415,7 @@ export class ReconciliationService {
       }
     `;
 
-    const response = await fetch(`https://${shop}/admin/api/2024-10/graphql.json`, {
+    const response = await fetch(`https://${shop}/admin/api/2026-10/graphql.json`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -442,8 +442,9 @@ export class ReconciliationService {
    * Process a single order and update metrics
    */
   private async processOrder(shop: string, order: ShopifyOrderEdge['node']): Promise<void> {
-    const date = order.createdAt.split('T')[0];
-    const hour = new Date(order.createdAt).getHours();
+    const orderTimestamp = order.processedAt || order.createdAt;
+    const date = orderTimestamp.split('T')[0];
+    const hour = new Date(orderTimestamp).getHours();
     const revenue = parseFloat(order.totalPriceSet.shopMoney.amount);
     const discounts = parseFloat(order.totalDiscountsSet.shopMoney.amount);
     const hasDiscount = discounts > 0;
@@ -663,8 +664,6 @@ export class ReconciliationService {
             node {
               id
               email
-              firstName
-              lastName
               numberOfOrders
               amountSpent {
                 amount
@@ -686,7 +685,7 @@ export class ReconciliationService {
       }
     `;
 
-    const response = await fetch(`https://${shop}/admin/api/2024-01/graphql.json`, {
+    const response = await fetch(`https://${shop}/admin/api/2026-10/graphql.json`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

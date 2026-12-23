@@ -3,9 +3,9 @@ main = "src/index.ts"
 compatibility_date = "2024-11-10"
 
 # KV namespace for storing shop access tokens
-[[kv_namespaces]]
-binding = "SHOP_TOKENS"
-id = "8e9d532191f5496ca9594a28fc6882bc"
+#[[kv_namespaces]]
+#binding = "SHOP_TOKENS"
+#id = "8e9d532191f5496ca9594a28fc6882bc"
 
 # D1 database for analytics metrics
 [[d1_databases]]
@@ -15,10 +15,17 @@ database_id = "b1dcf36a-6e29-447a-9d31-49846ade1513"  # Run: wrangler d1 create 
 
 # Environment variables (set these with: wrangler secret put VARIABLE_NAME)
 [vars]
-SHOPIFY_API_KEY = "${SHOPIFY_API_KEY}"
 SHOPIFY_SCOPES = "read_orders,read_products,read_customers,write_products"
-APP_URL = "http://localhost:8787"  # For OAuth callback (update with cloudflared/production URL)
-FRONTEND_URL = "http://localhost:5173"  # Frontend URL for OAuth redirects
+APP_URL = "https://store-performance-backend.athivlabs.workers.dev"  # For OAuth callback (update with cloudflared/production URL)
+FRONTEND_URL = "https://store-performance.pages.dev"  # Frontend URL for OAuth redirects
+APP_HANDLE = "store-performance-1"
 
-# Secrets (use: wrangler secret put SHOPIFY_API_SECRET)
-SHOPIFY_API_SECRET = "${SHOPIFY_API_SECRET}"
+# SHOPIFY_API_SECRET is a secret — Set it via: wrangler secret put SHOPIFY_API_SECRET
+# SHOPIFY_API_KEY is a secret — Set it via: wrangler secret put SHOPIFY_API_KEY
+
+# ...
+[observability.logs]
+enabled = true
+invocation_logs = true
+persist = true
+# ...

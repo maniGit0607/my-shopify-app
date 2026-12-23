@@ -15,36 +15,84 @@ export class TokenExchange {
   }
 
   /**
-   * Validate and decode session token (JWT)
-   * Note: In production, you should verify the signature using the API secret
+   * Decode a base64url-encoded JWT segment into a UTF-8 string
+   */
+  private decodeBase64Url(segment: string): string {
+    const base64 = segment.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), '=');
+    return atob(padded);
+  }
+
+  /**
+   * Validate, verify HMAC-SHA256 signature, and decode session token (JWT)
    */
   async validateSessionToken(token: string): Promise<SessionTokenPayload | null> {
     try {
-      // Decode JWT (without verification for now - add verification in production!)
       const parts = token.split('.');
       if (parts.length !== 3) {
         console.error('Invalid JWT format');
         return null;
       }
 
-      const payload = JSON.parse(atob(parts[1]));
-      
+      if (!this.apiSecret) {
+        console.error('SHOPIFY_API_SECRET is not configured');
+        return null;
+      }
+
+      const header = JSON.parse(this.decodeBase64Url(parts[0]));
+      if (header.alg !== 'HS256') {
+        console.error('Unsupported JWT algorithm:', header.alg);
+        return null;
+      }
+
+      // Verify HMAC-SHA256 signature
+      const encoder = new TextEncoder();
+      const data = encoder.encode(`${parts[0]}.${parts[1]}`);
+      const key = await crypto.subtle.importKey(
+        'raw',
+        encoder.encode(this.apiSecret),
+        { name: 'HMAC', hash: 'SHA-256' },
+        false,
+        ['verify']
+      );
+
+      const sigStr = this.decodeBase64Url(parts[2]);
+      const signatureBytes = Uint8Array.from(sigStr, (c) => c.charCodeAt(0));
+
+      const isSignatureValid = await crypto.subtle.verify(
+        'HMAC',
+        key,
+        signatureBytes,
+        data
+      );
+
+      if (!isSignatureValid) {
+        console.error('Invalid session token signature');
+        return null;
+      }
+
+      const payload = JSON.parse(this.decodeBase64Url(parts[1]));
+
       // Basic validation
       if (!payload.dest || !payload.aud || !payload.exp) {
         console.error('Invalid session token payload');
         return null;
       }
 
-      // Check expiry
+      // Check expiry and not-before claims
       const now = Math.floor(Date.now() / 1000);
       if (payload.exp < now) {
         console.error('Session token expired');
         return null;
       }
+      if (payload.nbf && payload.nbf > now) {
+        console.error('Session token not yet valid');
+        return null;
+      }
 
       // Check audience (should match API key)
       if (payload.aud !== this.apiKey) {
-        console.error('Session token audience mismatch');
+        console.error('Session token audience mismatch', payload.aud, this.apiKey);
         return null;
       }
 

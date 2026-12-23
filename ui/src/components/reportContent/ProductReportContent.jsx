@@ -33,6 +33,14 @@ function formatPercent(value) {
   return `${value >= 0 ? '+' : ''}${value.toFixed(1)}%`;
 }
 
+function formatLocalDate(date) {
+  const d = date instanceof Date ? date : new Date(date);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
 export default function ProductReportContent() {
   const { getTopProducts, getProductTrends, getProductLifecycle } = useInsightsFetch();
   const [selectedReport, setSelectedReport] = useState('topProducts');
@@ -64,13 +72,9 @@ export default function ProductReportContent() {
     setFetchCounter(c => c + 1);
   };
 
-  // Convert dates to ISO strings for stable comparison
-  const startDateStr = dateRange.start instanceof Date 
-    ? dateRange.start.toISOString().split('T')[0] 
-    : new Date(dateRange.start).toISOString().split('T')[0];
-  const endDateStr = dateRange.end instanceof Date 
-    ? dateRange.end.toISOString().split('T')[0] 
-    : new Date(dateRange.end).toISOString().split('T')[0];
+  // Convert dates to local YYYY-MM-DD strings (avoids UTC shift for midnight dates)
+  const startDateStr = formatLocalDate(dateRange.start);
+  const endDateStr = formatLocalDate(dateRange.end);
 
   useEffect(() => {
     let isMounted = true;

@@ -7,6 +7,7 @@ export interface Env {
   SHOP_TOKENS: KVNamespace;
   ANALYTICS_DB: D1Database;
   ADMIN_KEY?: string; // Optional admin key for feedback management
+  APP_HANDLE?: string; // Shopify App Store handle for Managed Pricing URL
 }
 
 export interface ShopTokenData {
@@ -212,6 +213,7 @@ export interface ShopifyOrder {
   id: number;
   admin_graphql_api_id: string;
   created_at: string;
+  processed_at?: string | null;
   updated_at: string;
   cancelled_at: string | null;
   cancel_reason: string | null;
@@ -287,6 +289,50 @@ export interface ShopifyRefund {
   transactions: {
     amount: string;
   }[];
+}
+
+// ============ Shopify Compliance (GDPR) Webhook Types ============
+
+export interface ShopifyComplianceCustomer {
+  id: number;
+  email?: string;
+  phone?: string;
+}
+
+export interface ShopifyDataRequestPayload {
+  shop_id: number;
+  shop_domain: string;
+  orders_requested: number[];
+  customer: ShopifyComplianceCustomer;
+  data_request: {
+    id: number;
+  };
+}
+
+export interface ShopifyCustomerRedactPayload {
+  shop_id: number;
+  shop_domain: string;
+  customer: ShopifyComplianceCustomer;
+  orders_to_redact: number[];
+}
+
+export interface ShopifyShopRedactPayload {
+  shop_id: number;
+  shop_domain: string;
+}
+
+export interface ShopifyAppSubscriptionUpdatePayload {
+  app_subscription: {
+    admin_graphql_api_id: string;
+    name: string;
+    status: string;
+    admin_graphql_api_shop_id?: string;
+    created_at?: string;
+    updated_at?: string;
+    currency?: string;
+    capped_amount?: string | null;
+    plan_handle?: string | null;
+  };
 }
 
 // ============ Analytics Insight Types ============

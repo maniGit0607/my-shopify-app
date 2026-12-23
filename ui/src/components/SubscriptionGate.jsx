@@ -64,36 +64,16 @@ export default function SubscriptionGate({ children }) {
     }
   }, [checkSubscription]);
 
-  // Start free trial
-  const handleStartTrial = async () => {
-    try {
-      setActionLoading(true);
-      setError(null);
-
-      const response = await authenticatedFetch(`${BACKEND_URL}/billing/start-trial`, {
-        method: 'POST',
-      });
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.error || data.message || 'Failed to start trial');
-      }
-
-      // Refresh status
-      await checkSubscription();
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
-  // Subscribe (redirects to Shopify)
+  // Redirect to Shopify Managed Pricing page (handles 3-day trial & subscription)
   const handleSubscribe = async () => {
     try {
       setActionLoading(true);
       setError(null);
+
+      if (subscriptionStatus?.pricingUrl) {
+        window.top.location.href = subscriptionStatus.pricingUrl;
+        return;
+      }
 
       const response = await authenticatedFetch(`${BACKEND_URL}/billing/subscribe`, {
         method: 'POST',
@@ -102,10 +82,9 @@ export default function SubscriptionGate({ children }) {
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(data.error || 'Failed to create subscription');
+        throw new Error(data.error || 'Failed to open pricing page');
       }
 
-      // Redirect to Shopify confirmation page
       if (data.confirmationUrl) {
         window.top.location.href = data.confirmationUrl;
       }
@@ -239,56 +218,27 @@ export default function SubscriptionGate({ children }) {
 
               {/* CTA Buttons */}
               <BlockStack gap="300">
-                {subscriptionStatus?.status === 'none' && (
-                  <>
-                    <Button
-                      variant="primary"
-                      size="large"
-                      fullWidth
-                      onClick={handleStartTrial}
-                      loading={actionLoading}
-                    >
-                      Start 3-Day Free Trial
-                    </Button>
-                    <Text variant="bodySm" tone="subdued" alignment="center">
-                      No credit card required for trial
-                    </Text>
-                  </>
-                )}
-
-                {(subscriptionStatus?.status === 'trial_expired' || 
-                  subscriptionStatus?.status === 'cancelled' ||
+                {(subscriptionStatus?.status === 'cancelled' ||
                   subscriptionStatus?.status === 'expired') && (
-                  <>
-                    <Banner tone="warning">
-                      <p>
-                        {subscriptionStatus.status === 'trial_expired' 
-                          ? 'Your free trial has ended. Subscribe to continue using the app.'
-                          : 'Your subscription has ended. Resubscribe to regain access.'}
-                      </p>
-                    </Banner>
-                    <Button
-                      variant="primary"
-                      size="large"
-                      fullWidth
-                      onClick={handleSubscribe}
-                      loading={actionLoading}
-                    >
-                      Subscribe Now - $5/month
-                    </Button>
-                  </>
-                )}
-
-                {subscriptionStatus?.status === 'pending' && (
-                  <Banner tone="info">
-                    <p>Your subscription is pending confirmation. Please complete the payment in Shopify.</p>
-                    <Box paddingBlockStart="200">
-                      <Button onClick={handleSubscribe} loading={actionLoading}>
-                        Complete Subscription
-                      </Button>
-                    </Box>
+                  <Banner tone="warning">
+                    <p>Your subscription has ended. Choose a plan to regain access.</p>
                   </Banner>
                 )}
+
+                <Button
+                  variant="primary"
+                  size="large"
+                  fullWidth
+                  onClick={handleSubscribe}
+                  loading={actionLoading}
+                >
+                  {subscriptionStatus?.status === 'none'
+                    ? 'Start 3-Day Free Trial'
+                    : 'Choose Plan - $5/month'}
+                </Button>
+                <Text variant="bodySm" tone="subdued" alignment="center">
+                  3-day free trial, then $5/month billed through Shopify
+                </Text>
               </BlockStack>
             </BlockStack>
           </Card>

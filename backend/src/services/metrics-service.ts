@@ -945,6 +945,192 @@ export class MetricsService {
     await this.db.prepare('DELETE FROM customer_geography WHERE shop = ?').bind(shop).run();
   }
 
+  // ============ Privacy / Compliance (GDPR) Helpers ============
+
+  /**
+   * Export stored personal data for a specific customer (customers/data_request)
+   */
+  async getCustomerDataForExport(
+    shop: string,
+    customerId: string,
+    email?: string,
+    ordersRequested: number[] = []
+  ): Promise<{
+    customer_lifetime: CustomerLifetime[];
+    refund_details: RefundDetails[];
+    cancellation_details: CancellationDetails[];
+  }> {
+    const normalizedEmail = email?.trim() || '';
+
+    const lifetimeQuery = normalizedEmail
+      ? this.db
+          .prepare(
+            `SELECT * FROM customer_lifetime
+             WHERE shop = ? AND (customer_id = ? OR LOWER(email) = LOWER(?))`
+          )
+          .bind(shop, customerId, normalizedEmail)
+      : this.db
+          .prepare(`SELECT * FROM customer_lifetime WHERE shop = ? AND customer_id = ?`)
+          .bind(shop, customerId);
+
+    const lifetimeResult = await lifetimeQuery.all<CustomerLifetime>();
+
+    let refundDetails: RefundDetails[] = [];
+    let cancellationDetails: CancellationDetails[] = [];
+
+    if (ordersRequested.length > 0) {
+      const orderIds = ordersRequested.map(String);
+      const placeholders = orderIds.map(() => '?').join(', ');
+
+      const refundsResult = await this.db
+        .prepare(
+          `SELECT * FROM refund_details WHERE shop = ? AND order_id IN (${placeholders})`
+        )
+        .bind(shop, ...orderIds)
+        .all<RefundDetails>();
+      refundDetails = refundsResult.results || [];
+
+      const cancellationsResult = await this.db
+        .prepare(
+          `SELECT * FROM cancellation_details WHERE shop = ? AND order_id IN (${placeholders})`
+        )
+        .bind(shop, ...orderIds)
+        .all<CancellationDetails>();
+      cancellationDetails = cancellationsResult.results || [];
+    }
+
+    return {
+      customer_lifetime: lifetimeResult.results || [],
+      refund_details: refundDetails,
+      cancellation_details: cancellationDetails,
+    };
+  }
+
+  /**
+   * Store a compiled data request export so the store owner can receive it
+   */
+  async recordComplianceDataRequest(params: {
+    shop: string;
+    shopifyRequestId: string;
+    customerId: string;
+    customerEmail?: string;
+    ordersRequested: number[];
+    exportedData: Record<string, unknown>;
+  }): Promise<void> {
+    await this.db
+      .prepare(
+        `INSERT INTO compliance_requests (
+          shop, request_type, shopify_request_id, customer_id, customer_email,
+          orders_requested, exported_data, status
+        ) VALUES (?, 'customers/data_request', ?, ?, ?, ?, ?, 'pending')`
+      )
+      .bind(
+        params.shop,
+        params.shopifyRequestId,
+        params.customerId,
+        params.customerEmail?.trim() || null,
+        JSON.stringify(params.ordersRequested),
+        JSON.stringify(params.exportedData)
+      )
+      .run();
+  }
+
+  /**
+   * Permanently delete a customer's personal data (customers/redact)
+   */
+  async redactCustomerData(
+    shop: string,
+    customerId: string,
+    email?: string,
+    ordersToRedact: number[] = []
+  ): Promise<{ deletedCustomerRows: number; redactedRefundNotes: number }> {
+    const normalizedEmail = email?.trim() || '';
+
+    const deleteLifetime = normalizedEmail
+      ? this.db
+          .prepare(
+            `DELETE FROM customer_lifetime
+             WHERE shop = ? AND (customer_id = ? OR LOWER(email) = LOWER(?))`
+          )
+          .bind(shop, customerId, normalizedEmail)
+      : this.db
+          .prepare(`DELETE FROM customer_lifetime WHERE shop = ? AND customer_id = ?`)
+          .bind(shop, customerId);
+
+    const lifetimeResult = await deleteLifetime.run();
+
+    let redactedRefundNotes = 0;
+    if (ordersToRedact.length > 0) {
+      const orderIds = ordersToRedact.map(String);
+      const placeholders = orderIds.map(() => '?').join(', ');
+
+      // Clear free-text refund notes on redacted orders while keeping aggregate totals intact
+      const refundResult = await this.db
+        .prepare(
+          `UPDATE refund_details
+           SET note = NULL
+           WHERE shop = ? AND order_id IN (${placeholders}) AND note IS NOT NULL`
+        )
+        .bind(shop, ...orderIds)
+        .run();
+      redactedRefundNotes = refundResult.meta.changes || 0;
+    }
+
+    // Remove any previously queued data-request exports containing this customer's PII
+    try {
+      const deleteRequests = normalizedEmail
+        ? this.db
+            .prepare(
+              `DELETE FROM compliance_requests
+               WHERE shop = ? AND (customer_id = ? OR LOWER(customer_email) = LOWER(?))`
+            )
+            .bind(shop, customerId, normalizedEmail)
+        : this.db
+            .prepare(`DELETE FROM compliance_requests WHERE shop = ? AND customer_id = ?`)
+            .bind(shop, customerId);
+      await deleteRequests.run();
+    } catch (error) {
+      console.warn('[Compliance] Could not clean compliance_requests during customer redact:', error);
+    }
+
+    return {
+      deletedCustomerRows: lifetimeResult.meta.changes || 0,
+      redactedRefundNotes,
+    };
+  }
+
+  /**
+   * Permanently delete all data stored for a shop (shop/redact)
+   */
+  async redactShopData(shop: string): Promise<void> {
+    const tables = [
+      'daily_metrics',
+      'daily_product_metrics',
+      'daily_customer_metrics',
+      'hourly_order_metrics',
+      'customer_lifetime',
+      'shop_events',
+      'processed_webhooks',
+      'daily_order_breakdown',
+      'customer_geography',
+      'refund_details',
+      'cancellation_details',
+      'feedback',
+      'subscriptions',
+    ];
+
+    await this.db.batch(
+      tables.map((table) => this.db.prepare(`DELETE FROM ${table} WHERE shop = ?`).bind(shop))
+    );
+
+    // Clean optional compliance_requests table separately so missing migration won't block core redaction
+    try {
+      await this.db.prepare('DELETE FROM compliance_requests WHERE shop = ?').bind(shop).run();
+    } catch (error) {
+      console.warn('[Compliance] Could not clean compliance_requests during shop redact:', error);
+    }
+  }
+
   // ============ Aggregation Helpers ============
 
   /**

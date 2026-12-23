@@ -16,7 +16,7 @@ app.use('/*', corsMiddleware());
 // Root endpoint
 app.get('/', (c) => {
   return c.json({
-    name: 'My Shopify App Backend',
+    name: 'Store Performance Backend',
     version: '2.0.0',
     endpoints: {
       auth: '/auth',

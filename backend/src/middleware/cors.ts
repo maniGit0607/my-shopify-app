@@ -14,10 +14,13 @@ export function corsMiddleware() {
         'http://localhost:5173',
         'http://localhost:3000',
         /.*\.ngrok-free\.app$/,
+        // Cloudflare Pages (production + preview deployments)
+        'https://store-performance.pages.dev',
+        /.*\.store-performance\.pages\.dev$/,
       ];
 
       if (!origin) return '*'; // Allow requests with no origin (like from Postman)
-      
+
       for (const allowed of allowedOrigins) {
         if (typeof allowed === 'string' && origin === allowed) {
           return origin;
@@ -26,7 +29,7 @@ export function corsMiddleware() {
           return origin;
         }
       }
-      
+
       return origin; // Allow all in development
     },
     allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
