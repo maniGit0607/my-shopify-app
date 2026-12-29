@@ -3,101 +3,152 @@ import { Env, AnalyticsReport, PeriodMetrics, OrderBreakdownType } from '../type
 import { validateSessionToken, getShop } from '../middleware/session-token';
 import { MetricsService } from '../services/metrics-service';
 import { AnalyticsEngine } from '../services/analytics-engine';
+import { getTodayPartsInTimezone } from '../utils/timezone';
 
 const insights = new Hono<{ Bindings: Env }>();
 
 // Apply session token validation middleware to all insights routes
 insights.use('/*', validateSessionToken);
 
+function formatUtcDate(date: Date): string {
+  return date.toISOString().split('T')[0];
+}
+
 /**
- * Helper to get date range for different periods
+ * Helper to get date range for different periods in the shop's IANA timezone
  */
-function getDateRange(period: string): { start: string; end: string } {
-  const now = new Date();
-  const end = now.toISOString().split('T')[0];
-  
+function getDateRange(period: string, timeZone: string = 'UTC'): { start: string; end: string } {
+  const { year: y, month: m, day: d } = getTodayPartsInTimezone(timeZone);
+  const today = new Date(Date.UTC(y, m, d));
+  const end = formatUtcDate(today);
+
   switch (period) {
     case 'today':
       return { start: end, end };
-    
+
     case 'yesterday': {
-      const yesterday = new Date(now);
-      yesterday.setDate(yesterday.getDate() - 1);
-      const yesterdayStr = yesterday.toISOString().split('T')[0];
+      const yesterday = new Date(Date.UTC(y, m, d - 1));
+      const yesterdayStr = formatUtcDate(yesterday);
       return { start: yesterdayStr, end: yesterdayStr };
     }
-    
+
     case 'last7days': {
-      const start = new Date(now);
-      start.setDate(start.getDate() - 7);
-      return { start: start.toISOString().split('T')[0], end };
+      const start = new Date(Date.UTC(y, m, d - 6));
+      return { start: formatUtcDate(start), end };
     }
-    
+
     case 'last30days': {
-      const start = new Date(now);
-      start.setDate(start.getDate() - 30);
-      return { start: start.toISOString().split('T')[0], end };
+      const start = new Date(Date.UTC(y, m, d - 29));
+      return { start: formatUtcDate(start), end };
     }
-    
+
     case 'thisMonth': {
-      const start = new Date(now.getFullYear(), now.getMonth(), 1);
-      return { start: start.toISOString().split('T')[0], end };
+      const start = new Date(Date.UTC(y, m, 1));
+      return { start: formatUtcDate(start), end };
     }
-    
+
     case 'lastMonth': {
-      const start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-      const end = new Date(now.getFullYear(), now.getMonth(), 0);
-      return { 
-        start: start.toISOString().split('T')[0], 
-        end: end.toISOString().split('T')[0] 
-      };
+      const start = new Date(Date.UTC(y, m - 1, 1));
+      const lastDay = new Date(Date.UTC(y, m, 0));
+      return { start: formatUtcDate(start), end: formatUtcDate(lastDay) };
     }
-    
+
     case 'thisQuarter': {
-      const quarter = Math.floor(now.getMonth() / 3);
-      const start = new Date(now.getFullYear(), quarter * 3, 1);
-      return { start: start.toISOString().split('T')[0], end };
+      const quarter = Math.floor(m / 3);
+      const start = new Date(Date.UTC(y, quarter * 3, 1));
+      return { start: formatUtcDate(start), end };
     }
-    
+
     case 'thisYear': {
-      const start = new Date(now.getFullYear(), 0, 1);
-      return { start: start.toISOString().split('T')[0], end };
+      const start = new Date(Date.UTC(y, 0, 1));
+      return { start: formatUtcDate(start), end };
     }
 
     case 'lastYear': {
-      const start = new Date(now.getFullYear() - 1, 0, 1);
-      const end = new Date(now.getFullYear() - 1, 11, 31);
-      return { 
-        start: start.toISOString().split('T')[0], 
-        end: end.toISOString().split('T')[0] 
-      };
+      const start = new Date(Date.UTC(y - 1, 0, 1));
+      const lastDay = new Date(Date.UTC(y - 1, 11, 31));
+      return { start: formatUtcDate(start), end: formatUtcDate(lastDay) };
     }
-    
-    default:
-      // Default to last 30 days
-      const defaultStart = new Date(now);
-      defaultStart.setDate(defaultStart.getDate() - 30);
-      return { start: defaultStart.toISOString().split('T')[0], end };
+
+    default: {
+      const defaultStart = new Date(Date.UTC(y, m, d - 29));
+      return { start: formatUtcDate(defaultStart), end };
+    }
   }
 }
 
 /**
- * Get comparison period (previous period of same length)
+ * Resolve either explicit startDate/endDate or a named period in the shop's timezone
  */
-function getComparisonRange(start: string, end: string): { start: string; end: string } {
-  const startDate = new Date(start);
-  const endDate = new Date(end);
-  const daysDiff = Math.ceil((endDate.getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24)) + 1;
-  
+async function resolveDateRange(
+  metricsService: MetricsService,
+  shop: string,
+  period: string,
+  startDate?: string,
+  endDate?: string
+): Promise<{ dateRange: { start: string; end: string }; timeZone: string }> {
+  const timeZone = await metricsService.getShopTimezone(shop);
+  if (startDate && endDate) {
+    return { dateRange: { start: startDate, end: endDate }, timeZone };
+  }
+  return { dateRange: getDateRange(period, timeZone), timeZone };
+}
+
+/**
+ * Get comparison period:
+ * - Relative options (today, yesterday, last7days, last30days) & custom dates: previous period of same day count
+ * - Absolute calendar options (thisMonth, lastMonth, thisQuarter, thisYear, lastYear): full previous calendar period
+ */
+function getComparisonRange(
+  start: string,
+  end: string,
+  period?: string,
+  timeZone: string = 'UTC'
+): { start: string; end: string } {
+  const { year: y, month: m } = getTodayPartsInTimezone(timeZone);
+
+  switch (period) {
+    case 'thisMonth': {
+      const compStart = new Date(Date.UTC(y, m - 1, 1));
+      const compEnd = new Date(Date.UTC(y, m, 0));
+      return { start: formatUtcDate(compStart), end: formatUtcDate(compEnd) };
+    }
+    case 'lastMonth': {
+      const compStart = new Date(Date.UTC(y, m - 2, 1));
+      const compEnd = new Date(Date.UTC(y, m - 1, 0));
+      return { start: formatUtcDate(compStart), end: formatUtcDate(compEnd) };
+    }
+    case 'thisQuarter': {
+      const currentQuarter = Math.floor(m / 3);
+      const compStart = new Date(Date.UTC(y, (currentQuarter - 1) * 3, 1));
+      const compEnd = new Date(Date.UTC(y, currentQuarter * 3, 0));
+      return { start: formatUtcDate(compStart), end: formatUtcDate(compEnd) };
+    }
+    case 'thisYear': {
+      const compStart = new Date(Date.UTC(y - 1, 0, 1));
+      const compEnd = new Date(Date.UTC(y - 1, 11, 31));
+      return { start: formatUtcDate(compStart), end: formatUtcDate(compEnd) };
+    }
+    case 'lastYear': {
+      const compStart = new Date(Date.UTC(y - 2, 0, 1));
+      const compEnd = new Date(Date.UTC(y - 2, 11, 31));
+      return { start: formatUtcDate(compStart), end: formatUtcDate(compEnd) };
+    }
+  }
+
+  const startDate = new Date(`${start}T00:00:00Z`);
+  const endDate = new Date(`${end}T00:00:00Z`);
+  const daysDiff = Math.round((endDate.getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24)) + 1;
+
   const compEnd = new Date(startDate);
-  compEnd.setDate(compEnd.getDate() - 1);
-  
+  compEnd.setUTCDate(compEnd.getUTCDate() - 1);
+
   const compStart = new Date(compEnd);
-  compStart.setDate(compStart.getDate() - daysDiff + 1);
-  
+  compStart.setUTCDate(compStart.getUTCDate() - daysDiff + 1);
+
   return {
-    start: compStart.toISOString().split('T')[0],
-    end: compEnd.toISOString().split('T')[0]
+    start: formatUtcDate(compStart),
+    end: formatUtcDate(compEnd),
   };
 }
 
@@ -152,11 +203,8 @@ insights.get('/orders/sales-revenue', async (c) => {
     const endDate = c.req.query('endDate');
     const period = c.req.query('period') || 'last30days';
 
-    const dateRange = startDate && endDate 
-      ? { start: startDate, end: endDate }
-      : getDateRange(period);
-
     const metricsService = new MetricsService(c.env);
+    const { dateRange } = await resolveDateRange(metricsService, shop, period, startDate, endDate);
     
     // Get current period metrics
     const dailyMetrics = await metricsService.getDailyMetricsRange(shop, dateRange.start, dateRange.end);
@@ -232,11 +280,8 @@ insights.get('/orders/refunds-cancellations', async (c) => {
     const endDate = c.req.query('endDate');
     const period = c.req.query('period') || 'last30days';
 
-    const dateRange = startDate && endDate 
-      ? { start: startDate, end: endDate }
-      : getDateRange(period);
-
     const metricsService = new MetricsService(c.env);
+    const { dateRange } = await resolveDateRange(metricsService, shop, period, startDate, endDate);
     
     const dailyMetrics = await metricsService.getDailyMetricsRange(shop, dateRange.start, dateRange.end);
     const currentMetrics = metricsService.aggregateToPeriodMetrics(dailyMetrics);
@@ -291,11 +336,8 @@ insights.get('/orders/status', async (c) => {
     const endDate = c.req.query('endDate');
     const period = c.req.query('period') || 'last30days';
 
-    const dateRange = startDate && endDate 
-      ? { start: startDate, end: endDate }
-      : getDateRange(period);
-
     const metricsService = new MetricsService(c.env);
+    const { dateRange } = await resolveDateRange(metricsService, shop, period, startDate, endDate);
     
     // Get breakdowns by all status types
     const financialBreakdown = await metricsService.getAggregatedOrderBreakdown(
@@ -415,11 +457,8 @@ insights.get('/orders/trends', async (c) => {
     const endDate = c.req.query('endDate');
     const period = c.req.query('period') || 'last30days';
 
-    const dateRange = startDate && endDate 
-      ? { start: startDate, end: endDate }
-      : getDateRange(period);
-
     const metricsService = new MetricsService(c.env);
+    const { dateRange } = await resolveDateRange(metricsService, shop, period, startDate, endDate);
     
     // Get daily and hourly metrics
     const dailyMetrics = await metricsService.getDailyMetricsRange(shop, dateRange.start, dateRange.end);
@@ -528,11 +567,8 @@ insights.get('/products/top', async (c) => {
     const limit = parseInt(c.req.query('limit') || '20');
     const sortBy = c.req.query('sortBy') || 'revenue'; // 'revenue' or 'units'
 
-    const dateRange = startDate && endDate 
-      ? { start: startDate, end: endDate }
-      : getDateRange(period);
-
     const metricsService = new MetricsService(c.env);
+    const { dateRange } = await resolveDateRange(metricsService, shop, period, startDate, endDate);
     
     let products = await metricsService.getAggregatedProductMetrics(shop, dateRange.start, dateRange.end);
     
@@ -588,11 +624,8 @@ insights.get('/products/trends', async (c) => {
     const period = c.req.query('period') || 'last30days';
     const limit = parseInt(c.req.query('limit') || '10');
 
-    const dateRange = startDate && endDate 
-      ? { start: startDate, end: endDate }
-      : getDateRange(period);
-
     const metricsService = new MetricsService(c.env);
+    const { dateRange } = await resolveDateRange(metricsService, shop, period, startDate, endDate);
     
     // Get current and previous period for comparison
     const compRange = getComparisonRange(dateRange.start, dateRange.end);
@@ -634,11 +667,12 @@ insights.get('/products/trends', async (c) => {
 
     // Best and worst performers
     const bestPerformers = [...productsWithTrends]
+      .filter(p => p.revenueChange > 0)
       .sort((a, b) => b.revenueChange - a.revenueChange)
       .slice(0, limit);
     
     const worstPerformers = [...productsWithTrends]
-      .filter(p => p.previousRevenue > 0) // Only include products that had sales before
+      .filter(p => p.previousRevenue > 0 && p.revenueChange < 0)
       .sort((a, b) => a.revenueChange - b.revenueChange)
       .slice(0, limit);
 
@@ -676,11 +710,8 @@ insights.get('/products/lifecycle', async (c) => {
     const period = c.req.query('period') || 'last30days';
     const refundThreshold = parseFloat(c.req.query('refundThreshold') || '10'); // 10% default
 
-    const dateRange = startDate && endDate 
-      ? { start: startDate, end: endDate }
-      : getDateRange(period);
-
     const metricsService = new MetricsService(c.env);
+    const { dateRange } = await resolveDateRange(metricsService, shop, period, startDate, endDate);
     
     // Get current and previous period
     const compRange = getComparisonRange(dateRange.start, dateRange.end);
@@ -794,11 +825,8 @@ insights.get('/customers/growth', async (c) => {
     const endDate = c.req.query('endDate');
     const period = c.req.query('period') || 'last30days';
 
-    const dateRange = startDate && endDate 
-      ? { start: startDate, end: endDate }
-      : getDateRange(period);
-
     const metricsService = new MetricsService(c.env);
+    const { dateRange } = await resolveDateRange(metricsService, shop, period, startDate, endDate);
     
     // Get current and comparison periods
     const compRange = getComparisonRange(dateRange.start, dateRange.end);
@@ -848,14 +876,14 @@ insights.get('/customers/repeat', async (c) => {
     const endDate = c.req.query('endDate');
     const period = c.req.query('period') || 'last30days';
 
-    const dateRange = startDate && endDate 
-      ? { start: startDate, end: endDate }
-      : getDateRange(period);
-
     const metricsService = new MetricsService(c.env);
-    
+    const { dateRange, timeZone } = await resolveDateRange(metricsService, shop, period, startDate, endDate);
+    const compRange = getComparisonRange(dateRange.start, dateRange.end, undefined, timeZone);
+
     const dailyMetrics = await metricsService.getDailyMetricsRange(shop, dateRange.start, dateRange.end);
+    const previousDailyMetrics = await metricsService.getDailyMetricsRange(shop, compRange.start, compRange.end);
     const currentMetrics = metricsService.aggregateToPeriodMetrics(dailyMetrics);
+    const previousMetrics = metricsService.aggregateToPeriodMetrics(previousDailyMetrics);
     const customerStats = await metricsService.getCustomerValueStats(shop);
 
     // Calculate revenue split
@@ -866,14 +894,19 @@ insights.get('/customers/repeat', async (c) => {
 
     return c.json({
       period: dateRange,
+      comparisonPeriod: compRange,
       firstTimeBuyers: currentMetrics.newCustomerOrders,
       repeatBuyers: currentMetrics.returningCustomerOrders,
+      previousFirstTimeOrders: previousMetrics.newCustomerOrders,
+      previousRepeatOrders: previousMetrics.returningCustomerOrders,
       totalOrders,
       ordersPerCustomer: customerStats.avgOrdersPerCustomer,
       repeatPurchaseRate,
       revenueSplit: {
         newCustomerOrders: currentMetrics.newCustomerOrders,
         returningCustomerOrders: currentMetrics.returningCustomerOrders,
+        newCustomerRevenue: currentMetrics.newCustomerRevenue || 0,
+        returningCustomerRevenue: currentMetrics.returningCustomerRevenue || 0,
         newCustomerPercentage: totalOrders > 0 
           ? (currentMetrics.newCustomerOrders / totalOrders) * 100 
           : 0,
@@ -976,8 +1009,14 @@ insights.get('/customers/geography', async (c) => {
   }
 
   try {
+    const startDate = c.req.query('startDate');
+    const endDate = c.req.query('endDate');
     const metricsService = new MetricsService(c.env);
-    const geography = await metricsService.getCustomerGeography(shop);
+
+    const geography =
+      startDate && endDate
+        ? await metricsService.getCustomerGeographyRange(shop, startDate, endDate)
+        : await metricsService.getCustomerGeography(shop);
     
     // Calculate totals and percentages
     const totalCustomers = geography.reduce((sum, g) => sum + g.customer_count, 0);
@@ -1029,15 +1068,15 @@ insights.get('/report', async (c) => {
     const customEnd = c.req.query('endDate');
     const compare = c.req.query('compare') !== 'none';
 
-    // Determine date range
-    let dateRange: { start: string; end: string };
-    if (customStart && customEnd) {
-      dateRange = { start: customStart, end: customEnd };
-    } else {
-      dateRange = getDateRange(period);
-    }
-
+    // Determine date range in shop timezone
     const metricsService = new MetricsService(c.env);
+    const { dateRange, timeZone } = await resolveDateRange(
+      metricsService,
+      shop,
+      period,
+      customStart,
+      customEnd
+    );
     const analyticsEngine = new AnalyticsEngine();
 
     // Get current period metrics
@@ -1051,7 +1090,9 @@ insights.get('/report', async (c) => {
     let comparisonRange: { start: string; end: string } | null = null;
 
     if (compare) {
-      comparisonRange = getComparisonRange(dateRange.start, dateRange.end);
+      comparisonRange = customStart && customEnd
+        ? getComparisonRange(dateRange.start, dateRange.end, undefined, timeZone)
+        : getComparisonRange(dateRange.start, dateRange.end, period, timeZone);
       const comparisonDaily = await metricsService.getDailyMetricsRange(shop, comparisonRange.start, comparisonRange.end);
       comparisonMetrics = metricsService.calculateAOV(metricsService.aggregateToPeriodMetrics(comparisonDaily));
       comparisonProducts = await metricsService.getAggregatedProductMetrics(shop, comparisonRange.start, comparisonRange.end);
@@ -1082,6 +1123,7 @@ insights.get('/report', async (c) => {
 
     return c.json({
       ...report,
+      timezone: timeZone,
       summary,
       daily_data: dailyMetrics, // Include raw daily data for charts
     });
@@ -1111,14 +1153,8 @@ insights.get('/daily', async (c) => {
     const customStart = c.req.query('startDate');
     const customEnd = c.req.query('endDate');
 
-    let dateRange: { start: string; end: string };
-    if (customStart && customEnd) {
-      dateRange = { start: customStart, end: customEnd };
-    } else {
-      dateRange = getDateRange(period);
-    }
-
     const metricsService = new MetricsService(c.env);
+    const { dateRange } = await resolveDateRange(metricsService, shop, period, customStart, customEnd);
     const dailyMetrics = await metricsService.getDailyMetricsRange(shop, dateRange.start, dateRange.end);
 
     return c.json({
@@ -1149,14 +1185,8 @@ insights.get('/products', async (c) => {
     const customEnd = c.req.query('endDate');
     const limit = parseInt(c.req.query('limit') || '20');
 
-    let dateRange: { start: string; end: string };
-    if (customStart && customEnd) {
-      dateRange = { start: customStart, end: customEnd };
-    } else {
-      dateRange = getDateRange(period);
-    }
-
     const metricsService = new MetricsService(c.env);
+    const { dateRange } = await resolveDateRange(metricsService, shop, period, customStart, customEnd);
     const products = await metricsService.getAggregatedProductMetrics(shop, dateRange.start, dateRange.end);
 
     return c.json({
@@ -1187,14 +1217,8 @@ insights.get('/events', async (c) => {
     const customStart = c.req.query('startDate');
     const customEnd = c.req.query('endDate');
 
-    let dateRange: { start: string; end: string };
-    if (customStart && customEnd) {
-      dateRange = { start: customStart, end: customEnd };
-    } else {
-      dateRange = getDateRange(period);
-    }
-
     const metricsService = new MetricsService(c.env);
+    const { dateRange } = await resolveDateRange(metricsService, shop, period, customStart, customEnd);
     const events = await metricsService.getEventsRange(shop, dateRange.start, dateRange.end);
 
     return c.json({
@@ -1221,20 +1245,17 @@ insights.get('/summary', async (c) => {
 
   try {
     const metricsService = new MetricsService(c.env);
-    const analyticsEngine = new AnalyticsEngine();
+    const timeZone = await metricsService.getShopTimezone(shop);
 
-    // Get today vs yesterday
-    const today = new Date().toISOString().split('T')[0];
-    const yesterday = new Date(Date.now() - 86400000).toISOString().split('T')[0];
+    // Get today vs yesterday and this month vs last month in shop timezone
+    const { start: today } = getDateRange('today', timeZone);
+    const { start: yesterday } = getDateRange('yesterday', timeZone);
     
     const todayMetrics = await metricsService.getDailyMetrics(shop, today);
     const yesterdayMetrics = await metricsService.getDailyMetrics(shop, yesterday);
 
-    // Get this month vs last month
-    const now = new Date();
-    const thisMonthStart = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split('T')[0];
-    const lastMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1).toISOString().split('T')[0];
-    const lastMonthEnd = new Date(now.getFullYear(), now.getMonth(), 0).toISOString().split('T')[0];
+    const { start: thisMonthStart } = getDateRange('thisMonth', timeZone);
+    const { start: lastMonthStart, end: lastMonthEnd } = getDateRange('lastMonth', timeZone);
 
     const thisMonthDaily = await metricsService.getDailyMetricsRange(shop, thisMonthStart, today);
     const lastMonthDaily = await metricsService.getDailyMetricsRange(shop, lastMonthStart, lastMonthEnd);

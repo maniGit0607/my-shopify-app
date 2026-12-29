@@ -11,6 +11,7 @@ import {
 } from '../types';
 import { MetricsService } from '../services/metrics-service';
 import { KVStorage } from '../services/kv-storage';
+import { extractDateAndHourInTimezone } from '../utils/timezone';
 
 const webhooks = new Hono<{ Bindings: Env }>();
 
@@ -65,17 +66,17 @@ function getWebhookId(c: any): string {
 }
 
 /**
- * Extract date (YYYY-MM-DD) from ISO timestamp
+ * Extract UTC date (YYYY-MM-DD) from ISO timestamp
  */
 function extractDate(isoTimestamp: string): string {
-  return isoTimestamp.split('T')[0];
+  return new Date(isoTimestamp).toISOString().split('T')[0];
 }
 
 /**
- * Extract hour (0-23) from ISO timestamp
+ * Extract UTC hour (0-23) from ISO timestamp
  */
 function extractHour(isoTimestamp: string): number {
-  return new Date(isoTimestamp).getHours();
+  return new Date(isoTimestamp).getUTCHours();
 }
 
 /**
@@ -106,14 +107,25 @@ webhooks.post('/orders/create', async (c) => {
     }
 
     const order: ShopifyOrder = JSON.parse(rawBody);
+    const timeZone = await metricsService.getShopTimezone(shop);
     const orderTimestamp = order.processed_at || order.created_at;
-    const date = extractDate(orderTimestamp);
-    const hour = extractHour(orderTimestamp);
+    const { date, hour } = extractDateAndHourInTimezone(orderTimestamp, timeZone);
     
     console.log(`[Webhook] Processing order ${order.id} for shop ${shop} on ${date}`);
 
-    // Determine if new or returning customer
-    const isNewCustomer = order.customer ? order.customer.orders_count <= 1 : true;
+    // Determine if first-time or repeat order using our customer_lifetime table first
+    let isNewCustomer = true;
+    if (order.customer) {
+      const existingCustomer = await metricsService.getCustomerLifetime(
+        shop,
+        String(order.customer.id)
+      );
+      if (existingCustomer && existingCustomer.total_orders > 0) {
+        isNewCustomer = false;
+      } else {
+        isNewCustomer = (order.customer.orders_count ?? 1) <= 1;
+      }
+    }
     
     // Calculate totals
     const revenue = parseFloat(order.total_price);
@@ -138,6 +150,8 @@ webhooks.post('/orders/create', async (c) => {
       orders: 1,
       newCustomerOrders: isNewCustomer ? 1 : 0,
       returningCustomerOrders: isNewCustomer ? 0 : 1,
+      newCustomerRevenue: isNewCustomer ? revenue : 0,
+      returningCustomerRevenue: isNewCustomer ? 0 : revenue,
       itemsSold,
       discounts,
       ordersWithDiscount: hasDiscount ? 1 : 0,
@@ -174,19 +188,34 @@ webhooks.post('/orders/create', async (c) => {
       );
     }
 
-    // Update customer metrics
-    await metricsService.incrementCustomerMetrics(shop, date, {
-      newCustomers: isNewCustomer ? 1 : 0,
-      returningCustomers: isNewCustomer ? 0 : 1,
-    });
-
-    // Update customer lifetime value
+    // Update customer metrics (Customer Growth tracks customers created each day)
+    // Note: daily_customer_metrics is now populated from customers/create & customer reconciliation.
+    // Update customer lifetime value & customer geography order/spend totals
     if (order.customer) {
       await metricsService.upsertCustomerLifetime(shop, String(order.customer.id), {
         email: order.customer.email,
         orderDate: date,
         orderAmount: revenue,
       });
+
+      const customerCreatedDate = extractDateAndHourInTimezone(
+        order.customer.created_at || orderTimestamp,
+        timeZone
+      ).date;
+      const geoCountry = order.shipping_address?.country || 'Unknown';
+      const geoCountryCode = order.shipping_address?.country_code || null;
+
+      await metricsService.upsertDailyCustomerGeography(
+        shop,
+        customerCreatedDate,
+        geoCountry,
+        geoCountryCode,
+        {
+          customerCount: 0, // customer_count is incremented by customers/create
+          totalSpent: revenue,
+          totalOrders: 1,
+        }
+      );
     }
 
     // Update order breakdown metrics
@@ -318,7 +347,8 @@ webhooks.post('/orders/paid', async (c) => {
     }
 
     const order: ShopifyOrder = JSON.parse(rawBody);
-    const date = extractDate(order.processed_at || order.created_at);
+    const timeZone = await metricsService.getShopTimezone(shop);
+    const { date } = extractDateAndHourInTimezone(order.processed_at || order.created_at, timeZone);
     
     console.log(`[Webhook] Order ${order.id} paid for shop ${shop}`);
 
@@ -374,9 +404,9 @@ webhooks.post('/orders/cancelled', async (c) => {
     }
 
     const order: ShopifyOrder = JSON.parse(rawBody);
-    // Use ORDER PROCESSED date (fallback to creation date), not cancellation date
-    // This ensures cancelled revenue offsets the original revenue on the same day
-    const date = extractDate(order.processed_at || order.created_at);
+    const timeZone = await metricsService.getShopTimezone(shop);
+    // Use ORDER PROCESSED date in shop timezone (fallback to creation date), not cancellation date
+    const { date } = extractDateAndHourInTimezone(order.processed_at || order.created_at, timeZone);
     const revenue = parseFloat(order.total_price);
     
     console.log(`[Webhook] Processing cancellation for order ${order.id} (created ${date}, cancelled ${order.cancelled_at})`);
@@ -388,7 +418,9 @@ webhooks.post('/orders/cancelled', async (c) => {
     });
 
     // Record cancellation details
-    const cancellationDate = order.cancelled_at ? extractDate(order.cancelled_at) : date;
+    const cancellationDate = order.cancelled_at
+      ? extractDateAndHourInTimezone(order.cancelled_at, timeZone).date
+      : date;
     await metricsService.recordCancellationDetails({
       shop,
       date, // Order creation date
@@ -453,7 +485,8 @@ webhooks.post('/orders/fulfilled', async (c) => {
     }
 
     const order: ShopifyOrder = JSON.parse(rawBody);
-    const date = extractDate(order.processed_at || order.created_at);
+    const timeZone = await metricsService.getShopTimezone(shop);
+    const { date } = extractDateAndHourInTimezone(order.processed_at || order.created_at, timeZone);
     
     console.log(`[Webhook] Order ${order.id} fulfilled for shop ${shop}`);
 
@@ -502,7 +535,8 @@ webhooks.post('/refunds/create', async (c) => {
     }
 
     const refund: ShopifyRefund = JSON.parse(rawBody);
-    const date = extractDate(refund.created_at);
+    const timeZone = await metricsService.getShopTimezone(shop);
+    const { date } = extractDateAndHourInTimezone(refund.created_at, timeZone);
     
     // Calculate total refund amount
     const refundAmount = refund.transactions?.reduce(
@@ -536,8 +570,8 @@ webhooks.post('/refunds/create', async (c) => {
           shop,
           date,
           String(productId),
-          refundLineItem.line_item.title,
-          String(refundLineItem.line_item.variant_id),
+          refundLineItem.line_item.title || 'Unknown Product',
+          refundLineItem.line_item.variant_id ? String(refundLineItem.line_item.variant_id) : 'default',
           refundLineItem.line_item.variant_title || 'Default',
           {
             unitsRefunded: refundLineItem.quantity,
@@ -601,12 +635,21 @@ webhooks.post('/customers/create', async (c) => {
     const customer: ShopifyCustomerFull = JSON.parse(rawBody);
     console.log(`[Webhook] Processing new customer ${customer.id} for shop ${shop}`);
 
+    const timeZone = await metricsService.getShopTimezone(shop);
+    const { date } = extractDateAndHourInTimezone(customer.created_at, timeZone);
+
+    // Count new customer creation on their created_at date in shop timezone
+    await metricsService.incrementCustomerMetrics(shop, date, {
+      newCustomers: 1,
+      returningCustomers: 0,
+    });
+
     // Get country from default address
     const country = customer.default_address?.country || 'Unknown';
     const countryCode = customer.default_address?.country_code || null;
 
-    // Update customer geography
-    await metricsService.upsertCustomerGeography(shop, country, countryCode, {
+    // Update date-bucketed customer geography
+    await metricsService.upsertDailyCustomerGeography(shop, date, country, countryCode, {
       customerCount: 1,
       totalSpent: parseFloat(customer.total_spent) || 0,
       totalOrders: customer.orders_count || 0,

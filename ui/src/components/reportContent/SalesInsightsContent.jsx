@@ -30,147 +30,84 @@ const PERIOD_OPTIONS = [
   { label: 'Last month', value: 'lastMonth' },
   { label: 'This quarter', value: 'thisQuarter' },
   { label: 'This year', value: 'thisYear' },
+  { label: 'Last year', value: 'lastYear' },
 ];
 
 /**
- * Format date as "MMM D" (e.g., "Jan 15")
+ * Parse YYYY-MM-DD as a calendar date without local-timezone shift
  */
-function formatShortDate(date) {
-  return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+function parseYmd(ymd) {
+  const [y, m, d] = ymd.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d));
 }
 
 /**
- * Format date range as string
+ * Format Date as "MMM D" or "MMM D, YYYY" using UTC calendar fields
  */
-function formatDateRange(startDate, endDate) {
+function formatShortDate(date, includeYear = false) {
+  return date.toLocaleDateString('en-US', {
+    timeZone: 'UTC',
+    month: 'short',
+    day: 'numeric',
+    ...(includeYear ? { year: 'numeric' } : {}),
+  });
+}
+
+/**
+ * Format date range from either Date objects or YYYY-MM-DD strings
+ */
+function formatDateRange(startInput, endInput, referenceYear) {
+  const startDate = typeof startInput === 'string' ? parseYmd(startInput) : startInput;
+  const endDate = typeof endInput === 'string' ? parseYmd(endInput) : endInput;
+  const refYear = referenceYear ?? new Date().getUTCFullYear();
+  const includeYear =
+    startDate.getUTCFullYear() !== refYear ||
+    endDate.getUTCFullYear() !== refYear ||
+    startDate.getUTCFullYear() !== endDate.getUTCFullYear();
+
   if (startDate.getTime() === endDate.getTime()) {
-    return formatShortDate(startDate);
+    return formatShortDate(startDate, includeYear);
   }
-  return `${formatShortDate(startDate)} - ${formatShortDate(endDate)}`;
+  return `${formatShortDate(startDate, includeYear)} - ${formatShortDate(endDate, includeYear)}`;
+}
+
+function getComparisonLabel(period) {
+  const labels = {
+    today: 'Yesterday',
+    yesterday: 'Day before yesterday',
+    last7days: 'Previous 7 days',
+    last30days: 'Previous 30 days',
+    thisMonth: 'Last month',
+    lastMonth: 'Month before last',
+    thisQuarter: 'Last quarter',
+    thisYear: 'Last year',
+    lastYear: 'Year before last',
+  };
+  return labels[period] || 'Previous period';
 }
 
 /**
- * Get both current period and comparison period date ranges
+ * Format period & comparison ranges from the backend response (which uses the shop's timezone)
+ * with a fallback when the report has not loaded yet.
  */
-function getPeriodDateRanges(period) {
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  
-  let currentStart, currentEnd, compStart, compEnd, compLabel;
-
-  switch (period) {
-    case 'today': {
-      currentStart = today;
-      currentEnd = today;
-      compLabel = 'Yesterday';
-      const yesterday = new Date(today);
-      yesterday.setDate(yesterday.getDate() - 1);
-      compStart = yesterday;
-      compEnd = yesterday;
-      break;
-    }
-    case 'yesterday': {
-      const yesterday = new Date(today);
-      yesterday.setDate(yesterday.getDate() - 1);
-      currentStart = yesterday;
-      currentEnd = yesterday;
-      compLabel = 'Day before yesterday';
-      const dayBefore = new Date(today);
-      dayBefore.setDate(dayBefore.getDate() - 2);
-      compStart = dayBefore;
-      compEnd = dayBefore;
-      break;
-    }
-    case 'last7days': {
-      const start = new Date(today);
-      start.setDate(start.getDate() - 6);
-      currentStart = start;
-      currentEnd = today;
-      compLabel = 'Previous 7 days';
-      compEnd = new Date(start);
-      compEnd.setDate(compEnd.getDate() - 1);
-      compStart = new Date(compEnd);
-      compStart.setDate(compStart.getDate() - 6);
-      break;
-    }
-    case 'last30days': {
-      const start = new Date(today);
-      start.setDate(start.getDate() - 29);
-      currentStart = start;
-      currentEnd = today;
-      compLabel = 'Previous 30 days';
-      compEnd = new Date(start);
-      compEnd.setDate(compEnd.getDate() - 1);
-      compStart = new Date(compEnd);
-      compStart.setDate(compStart.getDate() - 29);
-      break;
-    }
-    case 'thisMonth': {
-      const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-      currentStart = monthStart;
-      currentEnd = today;
-      compLabel = 'Previous period';
-      const daysInPeriod = Math.ceil((today - monthStart) / (1000 * 60 * 60 * 24)) + 1;
-      compEnd = new Date(monthStart);
-      compEnd.setDate(compEnd.getDate() - 1);
-      compStart = new Date(compEnd);
-      compStart.setDate(compStart.getDate() - daysInPeriod + 1);
-      break;
-    }
-    case 'lastMonth': {
-      const lastMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-      const lastMonthEnd = new Date(now.getFullYear(), now.getMonth(), 0);
-      currentStart = lastMonthStart;
-      currentEnd = lastMonthEnd;
-      compLabel = 'Month before last';
-      const daysInPeriod = Math.ceil((lastMonthEnd - lastMonthStart) / (1000 * 60 * 60 * 24)) + 1;
-      compEnd = new Date(lastMonthStart);
-      compEnd.setDate(compEnd.getDate() - 1);
-      compStart = new Date(compEnd);
-      compStart.setDate(compStart.getDate() - daysInPeriod + 1);
-      break;
-    }
-    case 'thisQuarter': {
-      const quarter = Math.floor(now.getMonth() / 3);
-      const quarterStart = new Date(now.getFullYear(), quarter * 3, 1);
-      currentStart = quarterStart;
-      currentEnd = today;
-      compLabel = 'Previous period';
-      const daysInPeriod = Math.ceil((today - quarterStart) / (1000 * 60 * 60 * 24)) + 1;
-      compEnd = new Date(quarterStart);
-      compEnd.setDate(compEnd.getDate() - 1);
-      compStart = new Date(compEnd);
-      compStart.setDate(compStart.getDate() - daysInPeriod + 1);
-      break;
-    }
-    case 'thisYear': {
-      const yearStart = new Date(now.getFullYear(), 0, 1);
-      currentStart = yearStart;
-      currentEnd = today;
-      compLabel = 'Previous period';
-      const daysInPeriod = Math.ceil((today - yearStart) / (1000 * 60 * 60 * 24)) + 1;
-      compEnd = new Date(yearStart);
-      compEnd.setDate(compEnd.getDate() - 1);
-      compStart = new Date(compEnd);
-      compStart.setDate(compStart.getDate() - daysInPeriod + 1);
-      break;
-    }
-    default: {
-      const start = new Date(today);
-      start.setDate(start.getDate() - 29);
-      currentStart = start;
-      currentEnd = today;
-      compLabel = 'Previous period';
-      compEnd = new Date(start);
-      compEnd.setDate(compEnd.getDate() - 1);
-      compStart = compEnd;
-    }
+function getDisplayDateRanges(period, report) {
+  const comparisonLabel = getComparisonLabel(period);
+  if (report?.period?.start && report?.period?.end) {
+    const refYear = parseYmd(report.period.end).getUTCFullYear();
+    return {
+      currentDateRange: formatDateRange(report.period.start, report.period.end, refYear),
+      comparisonLabel,
+      comparisonDateRange:
+        report.comparison_period?.start && report.comparison_period?.end
+          ? formatDateRange(report.comparison_period.start, report.comparison_period.end, refYear)
+          : '',
+    };
   }
 
   return {
-    currentDateRange: formatDateRange(currentStart, currentEnd),
-    comparisonLabel: compLabel,
-    comparisonDateRange: formatDateRange(compStart, compEnd),
+    currentDateRange: '',
+    comparisonLabel,
+    comparisonDateRange: '',
   };
 }
 
@@ -455,6 +392,7 @@ export default function SalesInsightsContent() {
   }
 
   const { metrics, comparison_metrics, insights, top_products, trends, daily_data, summary } = report || {};
+  const { currentDateRange, comparisonLabel, comparisonDateRange } = getDisplayDateRanges(period, report);
 
   return (
     <BlockStack gap="400">
@@ -465,7 +403,7 @@ export default function SalesInsightsContent() {
           <div style={{ width: '200px' }}>
             <div style={{ marginBottom: '4px' }}>
               <Text variant="bodySm">
-                Period <span style={{ color: '#8c9196' }}>({getPeriodDateRanges(period).currentDateRange})</span>
+                Period {currentDateRange && <span style={{ color: '#8c9196' }}>({currentDateRange})</span>}
               </Text>
             </div>
             <Select
@@ -479,7 +417,7 @@ export default function SalesInsightsContent() {
           <div style={{ width: '200px' }}>
             <div style={{ marginBottom: '4px' }}>
               <Text variant="bodySm">
-                Compared to <span style={{ color: '#8c9196' }}>({getPeriodDateRanges(period).comparisonDateRange})</span>
+                Compared to {comparisonDateRange && <span style={{ color: '#8c9196' }}>({comparisonDateRange})</span>}
               </Text>
             </div>
             <div
@@ -497,7 +435,7 @@ export default function SalesInsightsContent() {
                 alignItems: 'center',
               }}
             >
-              {getPeriodDateRanges(period).comparisonLabel}
+              {comparisonLabel}
             </div>
           </div>
         </InlineStack>

@@ -1,7 +1,7 @@
-import { 
-  Env, 
-  DailyMetrics, 
-  DailyProductMetrics, 
+import {
+  Env,
+  DailyMetrics,
+  DailyProductMetrics,
   DailyCustomerMetrics,
   HourlyOrderMetrics,
   CustomerLifetime,
@@ -54,7 +54,7 @@ export class MetricsService {
    */
   async upsertDailyMetrics(metrics: Partial<DailyMetrics> & { shop: string; date: string }): Promise<void> {
     const existing = await this.getDailyMetrics(metrics.shop, metrics.date);
-    
+
     if (existing) {
       // Update existing record
       await this.db.prepare(`
@@ -64,6 +64,8 @@ export class MetricsService {
           average_order_value = ?,
           new_customer_orders = ?,
           returning_customer_orders = ?,
+          new_customer_revenue = ?,
+          returning_customer_revenue = ?,
           total_items_sold = ?,
           total_discounts = ?,
           orders_with_discount = ?,
@@ -86,6 +88,8 @@ export class MetricsService {
         metrics.average_order_value ?? existing.average_order_value,
         metrics.new_customer_orders ?? existing.new_customer_orders,
         metrics.returning_customer_orders ?? existing.returning_customer_orders,
+        metrics.new_customer_revenue ?? existing.new_customer_revenue ?? 0,
+        metrics.returning_customer_revenue ?? existing.returning_customer_revenue ?? 0,
         metrics.total_items_sold ?? existing.total_items_sold,
         metrics.total_discounts ?? existing.total_discounts,
         metrics.orders_with_discount ?? existing.orders_with_discount,
@@ -108,12 +112,13 @@ export class MetricsService {
       await this.db.prepare(`
         INSERT INTO daily_metrics (
           shop, date, total_revenue, total_orders, average_order_value,
-          new_customer_orders, returning_customer_orders, total_items_sold,
+          new_customer_orders, returning_customer_orders, new_customer_revenue,
+          returning_customer_revenue, total_items_sold,
           total_discounts, orders_with_discount, total_refunds, refund_count,
           cancelled_orders, cancelled_revenue, paid_orders, pending_orders,
           refunded_orders, partially_refunded_orders, fulfilled_orders,
           unfulfilled_orders, partially_fulfilled_orders
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).bind(
         metrics.shop,
         metrics.date,
@@ -122,6 +127,8 @@ export class MetricsService {
         metrics.average_order_value ?? 0,
         metrics.new_customer_orders ?? 0,
         metrics.returning_customer_orders ?? 0,
+        metrics.new_customer_revenue ?? 0,
+        metrics.returning_customer_revenue ?? 0,
         metrics.total_items_sold ?? 0,
         metrics.total_discounts ?? 0,
         metrics.orders_with_discount ?? 0,
@@ -144,13 +151,15 @@ export class MetricsService {
    * Increment daily metrics (for webhook handlers)
    */
   async incrementDailyMetrics(
-    shop: string, 
-    date: string, 
+    shop: string,
+    date: string,
     increments: {
       revenue?: number;
       orders?: number;
       newCustomerOrders?: number;
       returningCustomerOrders?: number;
+      newCustomerRevenue?: number;
+      returningCustomerRevenue?: number;
       itemsSold?: number;
       discounts?: number;
       ordersWithDiscount?: number;
@@ -169,7 +178,7 @@ export class MetricsService {
   ): Promise<void> {
     // First ensure the record exists
     const existing = await this.getDailyMetrics(shop, date);
-    
+
     if (!existing) {
       await this.upsertDailyMetrics({ shop, date });
     }
@@ -193,6 +202,14 @@ export class MetricsService {
     if (increments.returningCustomerOrders !== undefined) {
       updates.push('returning_customer_orders = returning_customer_orders + ?');
       values.push(increments.returningCustomerOrders);
+    }
+    if (increments.newCustomerRevenue !== undefined) {
+      updates.push('new_customer_revenue = new_customer_revenue + ?');
+      values.push(increments.newCustomerRevenue);
+    }
+    if (increments.returningCustomerRevenue !== undefined) {
+      updates.push('returning_customer_revenue = returning_customer_revenue + ?');
+      values.push(increments.returningCustomerRevenue);
     }
     if (increments.itemsSold !== undefined) {
       updates.push('total_items_sold = total_items_sold + ?');
@@ -254,7 +271,7 @@ export class MetricsService {
     if (updates.length > 0) {
       updates.push('updated_at = CURRENT_TIMESTAMP');
       values.push(shop, date);
-      
+
       await this.db.prepare(`
         UPDATE daily_metrics SET ${updates.join(', ')} WHERE shop = ? AND date = ?
       `).bind(...values).run();
@@ -391,7 +408,7 @@ export class MetricsService {
         AVG(total_orders) as avg_orders_per_customer
       FROM customer_lifetime WHERE shop = ?
     `).bind(shop).first<any>();
-    
+
     return {
       totalCustomers: result?.total_customers || 0,
       repeatCustomers: result?.repeat_customers || 0,
@@ -421,7 +438,7 @@ export class MetricsService {
       const newTotalOrders = existing.total_orders + 1;
       const newTotalSpent = existing.total_spent + data.orderAmount;
       const newTotalRefunded = existing.total_refunded + (data.refundAmount || 0);
-      
+
       await this.db.prepare(`
         UPDATE customer_lifetime SET
           email = COALESCE(?, email),
@@ -506,7 +523,7 @@ export class MetricsService {
       GROUP BY product_id, product_title
       ORDER BY revenue DESC
     `).bind(shop, startDate, endDate).all<ProductPeriodMetrics>();
-    
+
     return (result.results || []).map(p => ({
       ...p,
       netRevenue: p.revenue - (p.refundAmount || 0),
@@ -625,10 +642,10 @@ export class MetricsService {
     dailyBreakdown: { date: string; new_customers: number; returning_customers: number }[];
   }> {
     const daily = await this.getCustomerMetricsRange(shop, startDate, endDate);
-    
+
     const totalNew = daily.reduce((sum, d) => sum + d.new_customers, 0);
     const totalReturning = daily.reduce((sum, d) => sum + d.returning_customers, 0);
-    
+
     return {
       totalNew,
       totalReturning,
@@ -867,74 +884,24 @@ export class MetricsService {
   // ============ Customer Geography CRUD ============
 
   /**
-   * Upsert customer geography data
-   */
-  async upsertCustomerGeography(
-    shop: string,
-    country: string,
-    countryCode: string | null,
-    increments: { customerCount?: number; totalSpent?: number; totalOrders?: number }
-  ): Promise<void> {
-    const existing = await this.db.prepare(
-      'SELECT * FROM customer_geography WHERE shop = ? AND country = ?'
-    ).bind(shop, country).first();
-
-    if (existing) {
-      await this.db.prepare(`
-        UPDATE customer_geography SET
-          customer_count = customer_count + ?,
-          total_spent = total_spent + ?,
-          total_orders = total_orders + ?,
-          country_code = COALESCE(?, country_code),
-          updated_at = CURRENT_TIMESTAMP
-        WHERE shop = ? AND country = ?
-      `).bind(
-        increments.customerCount ?? 0,
-        increments.totalSpent ?? 0,
-        increments.totalOrders ?? 0,
-        countryCode,
-        shop, country
-      ).run();
-    } else {
-      await this.db.prepare(`
-        INSERT INTO customer_geography (shop, country, country_code, customer_count, total_spent, total_orders)
-        VALUES (?, ?, ?, ?, ?, ?)
-      `).bind(
-        shop, country, countryCode,
-        increments.customerCount ?? 0,
-        increments.totalSpent ?? 0,
-        increments.totalOrders ?? 0
-      ).run();
-    }
-  }
-
-  /**
-   * Set customer geography data (for reconciliation - replaces existing)
-   */
-  async setCustomerGeography(
-    shop: string,
-    country: string,
-    countryCode: string | null,
-    data: { customerCount: number; totalSpent: number; totalOrders: number }
-  ): Promise<void> {
-    await this.db.prepare(`
-      INSERT OR REPLACE INTO customer_geography (shop, country, country_code, customer_count, total_spent, total_orders)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).bind(
-      shop, country, countryCode,
-      data.customerCount,
-      data.totalSpent,
-      data.totalOrders
-    ).run();
-  }
-
-  /**
-   * Get all customer geography data for a shop
+   * Get all-time customer geography data for a shop (aggregated from daily_customer_geography)
    */
   async getCustomerGeography(shop: string): Promise<CustomerGeography[]> {
-    const result = await this.db.prepare(
-      'SELECT * FROM customer_geography WHERE shop = ? ORDER BY customer_count DESC'
-    ).bind(shop).all<CustomerGeography>();
+    const result = await this.db
+      .prepare(
+        `SELECT
+           country,
+           MAX(country_code) as country_code,
+           SUM(customer_count) as customer_count,
+           SUM(total_spent) as total_spent,
+           SUM(total_orders) as total_orders
+         FROM daily_customer_geography
+         WHERE shop = ?
+         GROUP BY country
+         ORDER BY customer_count DESC`
+      )
+      .bind(shop)
+      .all<CustomerGeography>();
     return result.results || [];
   }
 
@@ -942,7 +909,183 @@ export class MetricsService {
    * Clear customer geography for a shop (for reconciliation)
    */
   async clearCustomerGeography(shop: string): Promise<void> {
-    await this.db.prepare('DELETE FROM customer_geography WHERE shop = ?').bind(shop).run();
+    await this.db.prepare('DELETE FROM daily_customer_geography WHERE shop = ?').bind(shop).run();
+  }
+
+  /**
+   * Upsert date-bucketed customer geography data
+   */
+  async upsertDailyCustomerGeography(
+    shop: string,
+    date: string,
+    country: string,
+    countryCode: string | null,
+    increments: { customerCount?: number; totalSpent?: number; totalOrders?: number }
+  ): Promise<void> {
+    try {
+      await this.db
+        .prepare(
+          `INSERT INTO daily_customer_geography (
+            shop, date, country, country_code, customer_count, total_spent, total_orders
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(shop, date, country) DO UPDATE SET
+            customer_count = customer_count + excluded.customer_count,
+            total_spent = total_spent + excluded.total_spent,
+            total_orders = total_orders + excluded.total_orders,
+            country_code = COALESCE(excluded.country_code, country_code),
+            updated_at = datetime('now')`
+        )
+        .bind(
+          shop,
+          date,
+          country,
+          countryCode,
+          increments.customerCount ?? 0,
+          increments.totalSpent ?? 0,
+          increments.totalOrders ?? 0
+        )
+        .run();
+    } catch (error) {
+      console.warn('[MetricsService] Could not upsert daily_customer_geography:', error);
+    }
+  }
+
+  /**
+   * Get customer geography aggregated over a date range
+   */
+  async getCustomerGeographyRange(
+    shop: string,
+    startDate: string,
+    endDate: string
+  ): Promise<CustomerGeography[]> {
+    const result = await this.db
+      .prepare(
+        `SELECT
+           country,
+           MAX(country_code) as country_code,
+           SUM(customer_count) as customer_count,
+           SUM(total_spent) as total_spent,
+           SUM(total_orders) as total_orders
+         FROM daily_customer_geography
+         WHERE shop = ? AND date >= ? AND date <= ?
+         GROUP BY country
+         ORDER BY customer_count DESC`
+      )
+      .bind(shop, startDate, endDate)
+      .all<CustomerGeography>();
+    return result.results || [];
+  }
+
+  // ============ Reconciliation Status ============
+
+  async getReconciliationStatus(shop: string): Promise<{
+    shop: string;
+    status: 'running' | 'completed' | 'failed';
+    orders_processed: number;
+    total_orders: number;
+    customers_processed: number;
+    total_customers: number;
+    pages_processed: number;
+    started_at: string | null;
+    completed_at: string | null;
+    error: string | null;
+    updated_at: string | null;
+  } | null> {
+    try {
+      return await this.db
+        .prepare('SELECT * FROM reconciliation_status WHERE shop = ?')
+        .bind(shop)
+        .first();
+    } catch {
+      return null;
+    }
+  }
+
+  async upsertReconciliationStatus(data: {
+    shop: string;
+    status: 'running' | 'completed' | 'failed';
+    ordersProcessed: number;
+    totalOrders: number;
+    customersProcessed: number;
+    totalCustomers: number;
+    pagesProcessed: number;
+    startedAt: string;
+    completedAt?: string;
+    error?: string;
+  }): Promise<void> {
+    try {
+      await this.db
+        .prepare(
+          `INSERT INTO reconciliation_status (
+            shop, status, orders_processed, total_orders, customers_processed,
+            total_customers, pages_processed, started_at, completed_at, error, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+          ON CONFLICT(shop) DO UPDATE SET
+            status = excluded.status,
+            orders_processed = excluded.orders_processed,
+            total_orders = excluded.total_orders,
+            customers_processed = excluded.customers_processed,
+            total_customers = excluded.total_customers,
+            pages_processed = excluded.pages_processed,
+            started_at = excluded.started_at,
+            completed_at = excluded.completed_at,
+            error = excluded.error,
+            updated_at = datetime('now')`
+        )
+        .bind(
+          data.shop,
+          data.status,
+          data.ordersProcessed,
+          data.totalOrders,
+          data.customersProcessed,
+          data.totalCustomers,
+          data.pagesProcessed,
+          data.startedAt,
+          data.completedAt || null,
+          data.error || null
+        )
+        .run();
+    } catch (error) {
+      console.warn('[MetricsService] Could not save reconciliation status:', error);
+    }
+  }
+
+  // ============ Shop Settings (Timezone) ============
+
+  /**
+   * Get the stored IANA timezone for a shop (defaults to 'UTC')
+   */
+  async getShopTimezone(shop: string): Promise<string> {
+    try {
+      const row = await this.db
+        .prepare('SELECT iana_timezone FROM shop_settings WHERE shop = ?')
+        .bind(shop)
+        .first<{ iana_timezone: string }>();
+      return row?.iana_timezone || 'UTC';
+    } catch {
+      return 'UTC';
+    }
+  }
+
+  /**
+   * Save or update the shop's IANA timezone
+   */
+  async setShopTimezone(shop: string, ianaTimezone: string): Promise<void> {
+    if (!ianaTimezone) return;
+    try {
+      await this.db
+        .prepare(
+          `INSERT INTO shop_settings (shop, iana_timezone, created_at, updated_at)
+           VALUES (?, ?, datetime('now'), datetime('now'))
+           ON CONFLICT(shop) DO UPDATE SET
+             iana_timezone = excluded.iana_timezone,
+             updated_at = datetime('now')`
+        )
+        .bind(shop, ianaTimezone)
+        .run();
+    } catch (error) {
+      console.warn('[MetricsService] Could not save shop timezone:', error);
+    }
   }
 
   // ============ Privacy / Compliance (GDPR) Helpers ============
@@ -964,14 +1107,14 @@ export class MetricsService {
 
     const lifetimeQuery = normalizedEmail
       ? this.db
-          .prepare(
-            `SELECT * FROM customer_lifetime
+        .prepare(
+          `SELECT * FROM customer_lifetime
              WHERE shop = ? AND (customer_id = ? OR LOWER(email) = LOWER(?))`
-          )
-          .bind(shop, customerId, normalizedEmail)
+        )
+        .bind(shop, customerId, normalizedEmail)
       : this.db
-          .prepare(`SELECT * FROM customer_lifetime WHERE shop = ? AND customer_id = ?`)
-          .bind(shop, customerId);
+        .prepare(`SELECT * FROM customer_lifetime WHERE shop = ? AND customer_id = ?`)
+        .bind(shop, customerId);
 
     const lifetimeResult = await lifetimeQuery.all<CustomerLifetime>();
 
@@ -1048,14 +1191,14 @@ export class MetricsService {
 
     const deleteLifetime = normalizedEmail
       ? this.db
-          .prepare(
-            `DELETE FROM customer_lifetime
+        .prepare(
+          `DELETE FROM customer_lifetime
              WHERE shop = ? AND (customer_id = ? OR LOWER(email) = LOWER(?))`
-          )
-          .bind(shop, customerId, normalizedEmail)
+        )
+        .bind(shop, customerId, normalizedEmail)
       : this.db
-          .prepare(`DELETE FROM customer_lifetime WHERE shop = ? AND customer_id = ?`)
-          .bind(shop, customerId);
+        .prepare(`DELETE FROM customer_lifetime WHERE shop = ? AND customer_id = ?`)
+        .bind(shop, customerId);
 
     const lifetimeResult = await deleteLifetime.run();
 
@@ -1080,14 +1223,14 @@ export class MetricsService {
     try {
       const deleteRequests = normalizedEmail
         ? this.db
-            .prepare(
-              `DELETE FROM compliance_requests
+          .prepare(
+            `DELETE FROM compliance_requests
                WHERE shop = ? AND (customer_id = ? OR LOWER(customer_email) = LOWER(?))`
-            )
-            .bind(shop, customerId, normalizedEmail)
+          )
+          .bind(shop, customerId, normalizedEmail)
         : this.db
-            .prepare(`DELETE FROM compliance_requests WHERE shop = ? AND customer_id = ?`)
-            .bind(shop, customerId);
+          .prepare(`DELETE FROM compliance_requests WHERE shop = ? AND customer_id = ?`)
+          .bind(shop, customerId);
       await deleteRequests.run();
     } catch (error) {
       console.warn('[Compliance] Could not clean compliance_requests during customer redact:', error);
@@ -1112,7 +1255,6 @@ export class MetricsService {
       'shop_events',
       'processed_webhooks',
       'daily_order_breakdown',
-      'customer_geography',
       'refund_details',
       'cancellation_details',
       'feedback',
@@ -1123,11 +1265,13 @@ export class MetricsService {
       tables.map((table) => this.db.prepare(`DELETE FROM ${table} WHERE shop = ?`).bind(shop))
     );
 
-    // Clean optional compliance_requests table separately so missing migration won't block core redaction
-    try {
-      await this.db.prepare('DELETE FROM compliance_requests WHERE shop = ?').bind(shop).run();
-    } catch (error) {
-      console.warn('[Compliance] Could not clean compliance_requests during shop redact:', error);
+    // Clean optional tables separately so missing migrations won't block core redaction
+    for (const table of ['compliance_requests', 'shop_settings', 'daily_customer_geography', 'reconciliation_status']) {
+      try {
+        await this.db.prepare(`DELETE FROM ${table} WHERE shop = ?`).bind(shop).run();
+      } catch (error) {
+        console.warn(`[Compliance] Could not clean ${table} during shop redact:`, error);
+      }
     }
   }
 
@@ -1144,6 +1288,8 @@ export class MetricsService {
       aov: 0, // Calculate after
       newCustomerOrders: acc.newCustomerOrders + day.new_customer_orders,
       returningCustomerOrders: acc.returningCustomerOrders + day.returning_customer_orders,
+      newCustomerRevenue: (acc.newCustomerRevenue || 0) + (day.new_customer_revenue || 0),
+      returningCustomerRevenue: (acc.returningCustomerRevenue || 0) + (day.returning_customer_revenue || 0),
       itemsSold: acc.itemsSold + day.total_items_sold,
       discountTotal: acc.discountTotal + day.total_discounts,
       ordersWithDiscount: acc.ordersWithDiscount + day.orders_with_discount,
@@ -1164,6 +1310,8 @@ export class MetricsService {
       aov: 0,
       newCustomerOrders: 0,
       returningCustomerOrders: 0,
+      newCustomerRevenue: 0,
+      returningCustomerRevenue: 0,
       itemsSold: 0,
       discountTotal: 0,
       ordersWithDiscount: 0,
@@ -1190,6 +1338,8 @@ export class MetricsService {
       aov: 0,
       newCustomerOrders: aggregated.newCustomerOrders,
       returningCustomerOrders: aggregated.returningCustomerOrders,
+      newCustomerRevenue: aggregated.newCustomerRevenue,
+      returningCustomerRevenue: aggregated.returningCustomerRevenue,
       itemsSold: aggregated.itemsSold,
       discountTotal: aggregated.discountTotal,
       ordersWithDiscount: aggregated.ordersWithDiscount,

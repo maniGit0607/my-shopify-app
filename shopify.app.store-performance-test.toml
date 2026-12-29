@@ -46,6 +46,10 @@ api_version = "2026-10"
   uri = "https://store-performance-backend.athivlabs.workers.dev/webhooks/app_subscriptions/update"
 
   [[webhooks.subscriptions]]
+  topics = ["customers/create"]
+  uri = "https://store-performance-backend.athivlabs.workers.dev/webhooks/customers/create"
+
+  [[webhooks.subscriptions]]
   compliance_topics = ["customers/data_request"]
   uri = "https://store-performance-backend.athivlabs.workers.dev/webhooks/customers/data_request"
 

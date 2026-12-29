@@ -127,8 +127,9 @@ export function useInsightsFetch() {
   /**
    * Get Customer Geography Report (Report #12)
    */
-  const getCustomerGeography = useCallback(async () => {
-    return fetchEndpoint('/insights/customers/geography');
+  const getCustomerGeography = useCallback(async (options = {}) => {
+    const { period, startDate, endDate } = options;
+    return fetchEndpoint('/insights/customers/geography', { period, startDate, endDate });
   }, [fetchEndpoint]);
 
   // ============ LEGACY ENDPOINTS ============

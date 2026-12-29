@@ -3,6 +3,7 @@ import RouteTeller from './routes';
 import { BrowserRouter } from 'react-router-dom';
 import "@shopify/polaris/build/esm/styles.css"
 import en from "@shopify/polaris/locales/en.json";
+import ErrorBoundary from './components/ErrorBoundary';
 
 function App() {
   const host = new URLSearchParams(window.location.search).get("host");
@@ -26,7 +27,9 @@ function App() {
   return (
     <BrowserRouter>
       <AppProvider i18n={en}>
-        <RouteTeller />
+        <ErrorBoundary>
+          <RouteTeller />
+        </ErrorBoundary>
       </AppProvider>
     </BrowserRouter>
   );

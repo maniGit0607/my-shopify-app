@@ -3,6 +3,7 @@ import { Context } from 'hono';
 import { Env } from '../types';
 import { validateSessionToken, getShop, getSessionToken } from '../middleware/session-token';
 import { TokenExchange } from '../services/token-exchange';
+import { MetricsService } from '../services/metrics-service';
 
 const billing = new Hono<{ Bindings: Env }>();
 
@@ -71,15 +72,20 @@ async function shopifyGraphQL(shop: string, accessToken: string, query: string, 
 }
 
 /**
- * Fallback sync: query Shopify's activeSubscriptions and upsert into D1
- * Used when D1 has not yet received the app_subscriptions/update webhook
+ * Query Shopify's currentAppInstallation.activeSubscriptions as the single source of truth,
+ * and sync the result to D1 for record-keeping.
  */
-async function syncActiveSubscriptionFromShopify(c: Context<{ Bindings: Env }>, shop: string) {
+async function fetchActiveSubscriptionFromShopify(c: Context<{ Bindings: Env }>, shop: string) {
   const accessToken = await getAccessToken(c);
-  if (!accessToken) return null;
+  if (!accessToken) {
+    throw new Error('TOKEN_EXCHANGE_FAILED');
+  }
 
   const query = `
     query {
+      shop {
+        ianaTimezone
+      }
       currentAppInstallation {
         activeSubscriptions {
           id
@@ -94,11 +100,37 @@ async function syncActiveSubscriptionFromShopify(c: Context<{ Bindings: Env }>, 
   `;
 
   const result = await shopifyGraphQL(shop, accessToken, query);
-  const activeSubscriptions = result.data?.currentAppInstallation?.activeSubscriptions || [];
+  if (result.errors || !result.data?.currentAppInstallation) {
+    console.error('[Billing] GraphQL error checking activeSubscriptions:', result.errors || result);
+    throw new Error('SHOPIFY_GRAPHQL_FAILED');
+  }
+
+  let resolvedTimezone = 'UTC';
+  const ianaTimezone = result.data?.shop?.ianaTimezone;
+  const metricsService = new MetricsService(c.env);
+  if (ianaTimezone) {
+    resolvedTimezone = ianaTimezone;
+    await metricsService.setShopTimezone(shop, ianaTimezone);
+  } else {
+    resolvedTimezone = await metricsService.getShopTimezone(shop);
+  }
+
+  const activeSubscriptions = result.data.currentAppInstallation.activeSubscriptions || [];
   const activeSub = activeSubscriptions.find((s: any) => s.status === 'ACTIVE');
 
   if (!activeSub) {
-    return null;
+    // Ensure D1 does not retain a stale 'active' status after uninstall/cancellation
+    await c.env.ANALYTICS_DB.prepare(
+      `UPDATE subscriptions
+       SET status = 'cancelled',
+           cancelled_at = COALESCE(cancelled_at, datetime('now')),
+           updated_at = datetime('now')
+       WHERE shop = ? AND status = 'active'`
+    )
+      .bind(shop)
+      .run();
+
+    return { activeSub: null, ianaTimezone: resolvedTimezone };
   }
 
   const now = new Date();
@@ -133,17 +165,19 @@ async function syncActiveSubscriptionFromShopify(c: Context<{ Bindings: Env }>, 
     .run();
 
   return {
-    id: activeSub.id,
-    name: activeSub.name || PLAN_CONFIG.name,
-    currentPeriodEnd: periodEnd.toISOString(),
-    trialDays: activeSub.trialDays || 0,
+    activeSub: {
+      id: activeSub.id,
+      name: activeSub.name || PLAN_CONFIG.name,
+      currentPeriodEnd: periodEnd.toISOString(),
+      trialDays: activeSub.trialDays || 0,
+    },
+    ianaTimezone: resolvedTimezone,
   };
 }
 
 /**
  * GET /billing/status
- * Reads D1 first (synced by app_subscriptions/update webhook), with a fallback
- * check against Shopify's activeSubscriptions to avoid webhook race conditions.
+ * Always verifies subscription status directly with Shopify (never grants access from D1 alone).
  */
 billing.get('/status', async (c) => {
   const shop = getShop(c);
@@ -152,34 +186,14 @@ billing.get('/status', async (c) => {
   const pricingUrl = getManagedPricingUrl(shop, c.env.APP_HANDLE);
 
   try {
-    const subscription = await c.env.ANALYTICS_DB.prepare(
-      `SELECT * FROM subscriptions WHERE shop = ?`
-    ).bind(shop).first();
+    const { activeSub: shopifyActive, ianaTimezone } = await fetchActiveSubscriptionFromShopify(c, shop);
 
-    // Fast path: D1 already has an active subscription from webhook or previous sync
-    if (subscription?.status === 'active') {
-      return c.json({
-        hasSubscription: true,
-        status: 'active',
-        canAccessApp: true,
-        currentPeriodEnd: subscription.current_period_end,
-        pricingUrl,
-        message: 'Subscription active',
-        plan: {
-          name: (subscription.plan_name as string) || PLAN_CONFIG.name,
-          price: (subscription.price as number) ?? PLAN_CONFIG.price,
-          currency: (subscription.currency as string) || PLAN_CONFIG.currency,
-        },
-      });
-    }
-
-    // Fallback: check Shopify directly in case webhook hasn't arrived yet
-    const shopifyActive = await syncActiveSubscriptionFromShopify(c, shop);
     if (shopifyActive) {
       return c.json({
         hasSubscription: true,
         status: 'active',
         canAccessApp: true,
+        timezone: ianaTimezone,
         currentPeriodEnd: shopifyActive.currentPeriodEnd,
         pricingUrl,
         message: 'Subscription active',
@@ -191,38 +205,34 @@ billing.get('/status', async (c) => {
       });
     }
 
-    if (!subscription) {
-      return c.json({
-        hasSubscription: false,
-        status: 'none',
-        requiresSubscription: true,
-        canAccessApp: false,
-        pricingUrl,
-        message: 'Start your 3-day free trial to access the app',
-        plan: PLAN_CONFIG,
-      });
-    }
+    const existing = await c.env.ANALYTICS_DB.prepare(
+      `SELECT status, cancelled_at FROM subscriptions WHERE shop = ?`
+    )
+      .bind(shop)
+      .first();
 
-    const status = subscription.status as string;
+    const status = existing?.status === 'cancelled' || existing?.status === 'expired'
+      ? (existing.status as string)
+      : 'none';
+
     return c.json({
-      hasSubscription: true,
+      hasSubscription: status !== 'none',
       status,
+      requiresSubscription: true,
       canAccessApp: false,
-      cancelledAt: subscription.cancelled_at,
+      timezone: ianaTimezone,
+      cancelledAt: existing?.cancelled_at || null,
       pricingUrl,
       message:
         status === 'cancelled'
           ? 'Subscription cancelled. Choose a plan to continue.'
-          : 'Subscription inactive. Choose a plan to continue.',
-      plan: {
-        name: (subscription.plan_name as string) || PLAN_CONFIG.name,
-        price: (subscription.price as number) ?? PLAN_CONFIG.price,
-        currency: (subscription.currency as string) || PLAN_CONFIG.currency,
-      },
+          : 'Start your 3-day free trial to access the app',
+      plan: PLAN_CONFIG,
     });
   } catch (error) {
     console.error('[Billing] Error checking status:', error);
-    return c.json({ error: 'Failed to check subscription status' }, 500);
+    const statusCode = error instanceof Error && error.message === 'TOKEN_EXCHANGE_FAILED' ? 401 : 500;
+    return c.json({ error: 'Failed to check subscription status' }, statusCode);
   }
 });
 
@@ -291,27 +301,19 @@ billing.post('/cancel', async (c) => {
 
 /**
  * GET /billing/check-access
- * Quick D1 check if user can access the app
+ * Quick Shopify check if user can access the app
  */
 billing.get('/check-access', async (c) => {
   const shop = getShop(c);
   if (!shop) return c.json({ canAccess: false, reason: 'no_shop' });
 
   try {
-    const subscription = await c.env.ANALYTICS_DB.prepare(
-      `SELECT status FROM subscriptions WHERE shop = ?`
-    ).bind(shop).first();
-
-    if (!subscription) {
-      return c.json({ canAccess: false, reason: 'no_subscription' });
-    }
-
-    const status = subscription.status as string;
-    if (status === 'active') {
+    const { activeSub: shopifyActive } = await fetchActiveSubscriptionFromShopify(c, shop);
+    if (shopifyActive) {
       return c.json({ canAccess: true, status: 'active' });
     }
 
-    return c.json({ canAccess: false, reason: status });
+    return c.json({ canAccess: false, reason: 'no_active_subscription' });
   } catch (error) {
     console.error('[Billing] Check access error:', error);
     return c.json({ canAccess: false, reason: 'error' });

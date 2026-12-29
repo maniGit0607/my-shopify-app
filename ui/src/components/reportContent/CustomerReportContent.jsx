@@ -21,16 +21,19 @@ import { useInsightsFetch } from '../../hooks/useInsightsFetch';
 const COLORS = ['#008060', '#5C6AC4', '#006FBB', '#47C1BF', '#FFC96B', '#DC5E63', '#9C6ADE', '#F49342', '#50B83C', '#DE3618'];
 
 function formatCurrency(value) {
+  const num = Number(value);
   return new Intl.NumberFormat('en-US', {
     style: 'currency',
     currency: 'USD',
     minimumFractionDigits: 0,
     maximumFractionDigits: 0,
-  }).format(value);
+  }).format(Number.isFinite(num) ? num : 0);
 }
 
 function formatPercent(value) {
-  return `${value >= 0 ? '+' : ''}${value.toFixed(1)}%`;
+  const num = Number(value);
+  const safe = Number.isFinite(num) ? num : 0;
+  return `${safe >= 0 ? '+' : ''}${safe.toFixed(1)}%`;
 }
 
 function formatLocalDate(date) {
@@ -44,16 +47,12 @@ function formatLocalDate(date) {
 export default function CustomerReportContent() {
   const { getCustomerGrowth, getCustomerRepeat, getCustomerValue, getCustomerGeography } = useInsightsFetch();
   const [selectedReport, setSelectedReport] = useState('customerGrowth');
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [reportData, setReportData] = useState(null);
   const [fetchCounter, setFetchCounter] = useState(0);
 
-  const today = new Date();
-  const [dateRange, setDateRange] = useState({
-    start: new Date(today.getFullYear(), today.getMonth(), today.getDate() - 30),
-    end: today,
-  });
+  const [dateRange, setDateRange] = useState(null);
 
   const reportOptions = [
     { label: '📈 Customer Growth', value: 'customerGrowth' },
@@ -63,20 +62,24 @@ export default function CustomerReportContent() {
   ];
 
   const handleReportChange = (value) => {
+    setReportData(null);
+    setLoading(true);
     setSelectedReport(value);
     setFetchCounter(c => c + 1);
   };
 
   const handleDateRangeChange = (newDateRange) => {
+    setLoading(true);
     setDateRange(newDateRange);
     setFetchCounter(c => c + 1);
   };
 
-  // Convert dates to local YYYY-MM-DD strings (avoids UTC shift for midnight dates)
-  const startDateStr = formatLocalDate(dateRange.start);
-  const endDateStr = formatLocalDate(dateRange.end);
+  // Convert dates to local YYYY-MM-DD strings once DateRangePicker initializes in shop timezone
+  const startDateStr = dateRange ? formatLocalDate(dateRange.start) : null;
+  const endDateStr = dateRange ? formatLocalDate(dateRange.end) : null;
 
   useEffect(() => {
+    if (selectedReport !== 'customerValue' && (!startDateStr || !endDateStr)) return;
     let isMounted = true;
     
     const fetchData = async () => {
@@ -96,7 +99,7 @@ export default function CustomerReportContent() {
             data = await getCustomerValue({ limit: 25 });
             break;
           case 'customerGeography':
-            data = await getCustomerGeography();
+            data = await getCustomerGeography({ startDate: startDateStr, endDate: endDateStr });
             break;
           default:
             data = await getCustomerGrowth({ startDate: startDateStr, endDate: endDateStr });
@@ -154,7 +157,6 @@ export default function CustomerReportContent() {
 
     const { 
       totalNewCustomers, 
-      totalReturningCustomers, 
       previousNewCustomers,
       growthRate, 
       newCustomersPerDay,
@@ -173,13 +175,7 @@ export default function CustomerReportContent() {
           </Card>
           <Card>
             <BlockStack gap="100">
-              <Text variant="bodySm" tone="subdued">Returning Customers</Text>
-              <Text variant="headingLg">{totalReturningCustomers || 0}</Text>
-            </BlockStack>
-          </Card>
-          <Card>
-            <BlockStack gap="100">
-              <Text variant="bodySm" tone="subdued">Previous Period New</Text>
+              <Text variant="bodySm" tone="subdued">Previous Period</Text>
               <Text variant="headingLg">{previousNewCustomers || 0}</Text>
             </BlockStack>
           </Card>
@@ -209,11 +205,10 @@ export default function CustomerReportContent() {
                   <AreaChart data={newCustomersPerDay}>
                     <CartesianGrid strokeDasharray="3 3" />
                     <XAxis dataKey="date" tick={{ fontSize: 11 }} />
-                    <YAxis tick={{ fontSize: 11 }} />
+                    <YAxis tick={{ fontSize: 11 }} allowDecimals={false} />
                     <Tooltip content={<CustomTooltip />} />
                     <Legend />
                     <Area type="monotone" dataKey="newCustomers" name="New Customers" stroke="#008060" fill="#008060" fillOpacity={0.3} />
-                    <Area type="monotone" dataKey="returningCustomers" name="Returning Customers" stroke="#5C6AC4" fill="#5C6AC4" fillOpacity={0.3} />
                   </AreaChart>
                 </ResponsiveContainer>
               </div>
@@ -231,17 +226,18 @@ export default function CustomerReportContent() {
     const { 
       firstTimeBuyers, 
       repeatBuyers, 
+      previousFirstTimeOrders,
+      previousRepeatOrders,
       totalOrders,
-      ordersPerCustomer,
       repeatPurchaseRate,
       revenueSplit,
       customerBase,
       dailyBreakdown 
     } = reportData;
 
-    const pieData = [
-      { name: 'First-time Buyers', value: firstTimeBuyers || 0 },
-      { name: 'Repeat Buyers', value: repeatBuyers || 0 },
+    const revenuePieData = [
+      { name: "Customer's First Orders", value: revenueSplit?.newCustomerRevenue || 0 },
+      { name: 'Repeat Orders', value: revenueSplit?.returningCustomerRevenue || 0 },
     ].filter(d => d.value > 0);
 
     const customerPieData = [
@@ -262,20 +258,36 @@ export default function CustomerReportContent() {
       );
     };
 
+    const startMs = new Date(`${startDateStr}T00:00:00Z`).getTime();
+    const endMs = new Date(`${endDateStr}T00:00:00Z`).getTime();
+    const selectedDays = Math.round((endMs - startMs) / (1000 * 60 * 60 * 24)) + 1;
+
     return (
       <BlockStack gap="400">
         {/* Key Metrics */}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '16px' }}>
           <Card>
             <BlockStack gap="100">
-              <Text variant="bodySm" tone="subdued">First-time Orders</Text>
+              <Text variant="bodySm" tone="subdued">Customer&apos;s First Orders</Text>
               <Text variant="headingLg">{firstTimeBuyers || 0}</Text>
+            </BlockStack>
+          </Card>
+          <Card>
+            <BlockStack gap="100">
+              <Text variant="bodySm" tone="subdued">Prev. First Orders</Text>
+              <Text variant="headingLg">{previousFirstTimeOrders || 0}</Text>
             </BlockStack>
           </Card>
           <Card>
             <BlockStack gap="100">
               <Text variant="bodySm" tone="subdued">Repeat Orders</Text>
               <Text variant="headingLg">{repeatBuyers || 0}</Text>
+            </BlockStack>
+          </Card>
+          <Card>
+            <BlockStack gap="100">
+              <Text variant="bodySm" tone="subdued">Prev. Repeat Orders</Text>
+              <Text variant="headingLg">{previousRepeatOrders || 0}</Text>
             </BlockStack>
           </Card>
           <Card>
@@ -290,36 +302,30 @@ export default function CustomerReportContent() {
               <Text variant="headingLg">{(repeatPurchaseRate || 0).toFixed(1)}%</Text>
             </BlockStack>
           </Card>
-          <Card>
-            <BlockStack gap="100">
-              <Text variant="bodySm" tone="subdued">Avg Orders/Customer</Text>
-              <Text variant="headingLg">{(ordersPerCustomer || 0).toFixed(1)}</Text>
-            </BlockStack>
-          </Card>
         </div>
 
         {/* Pie Charts */}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '16px' }}>
           <Card>
             <BlockStack gap="300">
-              <Text variant="headingMd">Orders by Customer Type</Text>
-              {pieData.length > 0 ? (
+              <Text variant="headingMd">Revenue Share: First-time vs Repeat Orders</Text>
+              {revenuePieData.length > 0 ? (
                 <div style={{ height: '280px' }}>
                   <ResponsiveContainer width="100%" height="100%">
                     <PieChart>
-                      <Pie data={pieData} cx="50%" cy="50%" labelLine={false} label={renderCustomLabel} outerRadius={100} fill="#8884d8" dataKey="value">
-                        {pieData.map((entry, index) => (
+                      <Pie data={revenuePieData} cx="50%" cy="50%" labelLine={false} label={renderCustomLabel} outerRadius={100} fill="#8884d8" dataKey="value">
+                        {revenuePieData.map((entry, index) => (
                           <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
                         ))}
                       </Pie>
-                      <Tooltip />
+                      <Tooltip formatter={(value) => formatCurrency(value)} />
                       <Legend />
                     </PieChart>
                   </ResponsiveContainer>
                 </div>
               ) : (
                 <Box padding="400">
-                  <Text tone="subdued">No data available</Text>
+                  <Text tone="subdued">No revenue data available</Text>
                 </Box>
               )}
             </BlockStack>
@@ -327,7 +333,7 @@ export default function CustomerReportContent() {
 
           <Card>
             <BlockStack gap="300">
-              <Text variant="headingMd">Customer Base</Text>
+              <Text variant="headingMd">Customer Base (All-time)</Text>
               {customerPieData.length > 0 ? (
                 <div style={{ height: '280px' }}>
                   <ResponsiveContainer width="100%" height="100%">
@@ -351,8 +357,8 @@ export default function CustomerReportContent() {
           </Card>
         </div>
 
-        {/* Daily Trend */}
-        {dailyBreakdown && dailyBreakdown.length > 0 && (
+        {/* Daily Trend (shown for 7 days or more) */}
+        {selectedDays >= 7 && dailyBreakdown && dailyBreakdown.length > 0 && (
           <Card>
             <BlockStack gap="300">
               <Text variant="headingMd">Daily Breakdown</Text>
@@ -364,8 +370,8 @@ export default function CustomerReportContent() {
                     <YAxis tick={{ fontSize: 11 }} />
                     <Tooltip content={<CustomTooltip />} />
                     <Legend />
-                    <Bar dataKey="newCustomerOrders" name="New Customer Orders" fill="#008060" stackId="a" />
-                    <Bar dataKey="returningCustomerOrders" name="Returning Customer Orders" fill="#5C6AC4" stackId="a" />
+                    <Bar dataKey="newCustomerOrders" name="Customer's First Orders" fill="#008060" stackId="a" />
+                    <Bar dataKey="returningCustomerOrders" name="Repeat Orders" fill="#5C6AC4" stackId="a" />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -608,7 +614,12 @@ export default function CustomerReportContent() {
         {pieData.length > 0 && (
           <Card>
             <BlockStack gap="300">
-              <Text variant="headingMd">Customers by Country</Text>
+              <InlineStack align="space-between" blockAlign="center">
+                <Text variant="headingMd">Customers by Country</Text>
+                <Text variant="bodySm" tone="subdued">
+                  Note: Orders without customer details will not be part of this dashboard.
+                </Text>
+              </InlineStack>
               <div style={{ height: '400px' }}>
                 <ResponsiveContainer width="100%" height="100%">
                   <PieChart>
@@ -734,7 +745,11 @@ export default function CustomerReportContent() {
           value={selectedReport}
           onChange={handleReportChange}
         />
-        <DateRangePicker onChange={handleDateRangeChange} />
+        {selectedReport === 'customerValue' ? (
+          <Badge tone="info">All-time</Badge>
+        ) : (
+          <DateRangePicker onChange={handleDateRangeChange} />
+        )}
       </InlineStack>
 
       {renderReportContent()}

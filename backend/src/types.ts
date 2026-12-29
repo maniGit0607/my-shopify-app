@@ -45,6 +45,8 @@ export interface DailyMetrics {
   average_order_value: number;
   new_customer_orders: number;
   returning_customer_orders: number;
+  new_customer_revenue?: number;
+  returning_customer_revenue?: number;
   total_items_sold: number;
   total_discounts: number;
   orders_with_discount: number;
@@ -354,6 +356,8 @@ export interface PeriodMetrics {
   aov: number;
   newCustomerOrders: number;
   returningCustomerOrders: number;
+  newCustomerRevenue?: number;
+  returningCustomerRevenue?: number;
   itemsSold: number;
   discountTotal: number;
   ordersWithDiscount: number;

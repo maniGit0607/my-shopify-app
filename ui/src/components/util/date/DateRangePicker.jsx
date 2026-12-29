@@ -8,6 +8,7 @@ import {
   Text,
 } from '@shopify/polaris';
 import { CalendarIcon, ClockIcon } from '@shopify/polaris-icons';
+import { useShopTimezone } from '../../../context/ShopTimezoneContext';
 
 const RELATIVE_OPTIONS = [
   { label: 'Today', value: 'today' },
@@ -25,9 +26,25 @@ const RELATIVE_OPTIONS = [
   { label: '3 years to date', value: 'threeYearToDate' },
 ];
 
-const calculateRelativeDates = (option) => {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
+function getTodayInTimezone(timeZone) {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: timeZone || 'UTC',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(new Date());
+    const get = (type) => parseInt(parts.find((p) => p.type === type)?.value || '0', 10);
+    return new Date(get('year'), get('month') - 1, get('day'));
+  } catch {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    return d;
+  }
+}
+
+const calculateRelativeDates = (option, timeZone) => {
+  const today = getTodayInTimezone(timeZone);
   
   switch (option) {
     case 'today':
@@ -98,15 +115,18 @@ const calculateRelativeDates = (option) => {
 };
 
 export default function DateRangePicker({ onChange, defaultValue = 'last30Days' }) {
+  const shopTimezone = useShopTimezone();
   const [popoverActive, setPopoverActive] = useState(false);
   const [activeTab, setActiveTab] = useState('relative'); // 'relative' or 'absolute'
   const [selectedRelative, setSelectedRelative] = useState(defaultValue);
-  const [selectedDates, setSelectedDates] = useState(calculateRelativeDates(defaultValue));
+  const [selectedDates, setSelectedDates] = useState(() =>
+    calculateRelativeDates(defaultValue, shopTimezone)
+  );
   const [displayLabel, setDisplayLabel] = useState(
     RELATIVE_OPTIONS.find(o => o.value === defaultValue)?.label || 'Last 30 days'
   );
   
-  const today = new Date();
+  const today = getTodayInTimezone(shopTimezone);
   const [month, setMonth] = useState(today.getMonth());
   const [year, setYear] = useState(today.getFullYear());
 
@@ -115,7 +135,7 @@ export default function DateRangePicker({ onChange, defaultValue = 'last30Days' 
     []
   );
 
-  // Trigger onChange on mount with default values
+  // Trigger onChange on mount with shop-timezone default dates
   useEffect(() => {
     if (onChange) {
       onChange(selectedDates);
@@ -123,7 +143,7 @@ export default function DateRangePicker({ onChange, defaultValue = 'last30Days' 
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleRelativeSelect = (option) => {
-    const newDates = calculateRelativeDates(option.value);
+    const newDates = calculateRelativeDates(option.value, shopTimezone);
     setSelectedRelative(option.value);
     setSelectedDates(newDates);
     setDisplayLabel(option.label);

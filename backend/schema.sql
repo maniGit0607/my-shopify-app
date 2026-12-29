@@ -12,6 +12,8 @@ CREATE TABLE IF NOT EXISTS daily_metrics (
   -- Order breakdown
   new_customer_orders INTEGER DEFAULT 0,
   returning_customer_orders INTEGER DEFAULT 0,
+  new_customer_revenue REAL DEFAULT 0,
+  returning_customer_revenue REAL DEFAULT 0,
   
   -- Item metrics
   total_items_sold INTEGER DEFAULT 0,
@@ -166,23 +168,6 @@ CREATE TABLE IF NOT EXISTS daily_order_breakdown (
   UNIQUE(shop, date, breakdown_type, breakdown_value)
 );
 
--- Customer geography metrics (aggregated by country)
-CREATE TABLE IF NOT EXISTS customer_geography (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  shop TEXT NOT NULL,
-  country TEXT NOT NULL,
-  country_code TEXT,
-  
-  customer_count INTEGER DEFAULT 0,
-  total_spent REAL DEFAULT 0,
-  total_orders INTEGER DEFAULT 0,
-  
-  created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-  updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
-  
-  UNIQUE(shop, country)
-);
-
 -- Refund tracking with reasons
 CREATE TABLE IF NOT EXISTS refund_details (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -227,7 +212,6 @@ CREATE INDEX IF NOT EXISTS idx_customer_lifetime_customer ON customer_lifetime(s
 CREATE INDEX IF NOT EXISTS idx_shop_events_shop_date ON shop_events(shop, date);
 CREATE INDEX IF NOT EXISTS idx_processed_webhooks ON processed_webhooks(shop, webhook_id);
 CREATE INDEX IF NOT EXISTS idx_order_breakdown_shop_date ON daily_order_breakdown(shop, date, breakdown_type);
-CREATE INDEX IF NOT EXISTS idx_customer_geography_shop ON customer_geography(shop);
 CREATE INDEX IF NOT EXISTS idx_refund_details_shop_date ON refund_details(shop, date);
 CREATE INDEX IF NOT EXISTS idx_cancellation_details_shop_date ON cancellation_details(shop, date);
 
@@ -284,3 +268,43 @@ CREATE TABLE IF NOT EXISTS compliance_requests (
 
 CREATE INDEX IF NOT EXISTS idx_compliance_requests_shop ON compliance_requests(shop);
 CREATE INDEX IF NOT EXISTS idx_compliance_requests_customer ON compliance_requests(shop, customer_id);
+
+-- Shop settings (stores shop IANA timezone from Shopify)
+CREATE TABLE IF NOT EXISTS shop_settings (
+  shop TEXT PRIMARY KEY,
+  iana_timezone TEXT NOT NULL DEFAULT 'UTC',
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Date-bucketed customer geography metrics (by customer creation date in shop timezone)
+CREATE TABLE IF NOT EXISTS daily_customer_geography (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  shop TEXT NOT NULL,
+  date TEXT NOT NULL, -- YYYY-MM-DD
+  country TEXT NOT NULL,
+  country_code TEXT,
+  customer_count INTEGER DEFAULT 0,
+  total_spent REAL DEFAULT 0,
+  total_orders INTEGER DEFAULT 0,
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(shop, date, country)
+);
+
+CREATE INDEX IF NOT EXISTS idx_daily_customer_geography_shop_date ON daily_customer_geography(shop, date);
+
+-- Background reconciliation progress per shop
+CREATE TABLE IF NOT EXISTS reconciliation_status (
+  shop TEXT PRIMARY KEY,
+  status TEXT NOT NULL DEFAULT 'running', -- 'running' | 'completed' | 'failed'
+  orders_processed INTEGER DEFAULT 0,
+  total_orders INTEGER DEFAULT 0,
+  customers_processed INTEGER DEFAULT 0,
+  total_customers INTEGER DEFAULT 0,
+  pages_processed INTEGER DEFAULT 0,
+  started_at TEXT,
+  completed_at TEXT,
+  error TEXT,
+  updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);

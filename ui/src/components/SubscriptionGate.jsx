@@ -15,6 +15,7 @@ import {
 } from '@shopify/polaris';
 import { CheckIcon } from '@shopify/polaris-icons';
 import { useAuthenticatedFetch } from '../hooks/useAuthenticatedFetch';
+import { ShopTimezoneProvider } from '../context/ShopTimezoneContext';
 
 /**
  * SubscriptionGate component
@@ -127,7 +128,7 @@ export default function SubscriptionGate({ children }) {
   // User can access app - show children
   if (subscriptionStatus?.canAccessApp) {
     return (
-      <>
+      <ShopTimezoneProvider timezone={subscriptionStatus.timezone}>
         {/* Show trial banner if on trial */}
         {subscriptionStatus.status === 'trial' && (
           <div style={{ padding: '0 16px' }}>
@@ -144,7 +145,7 @@ export default function SubscriptionGate({ children }) {
           </div>
         )}
         {children}
-      </>
+      </ShopTimezoneProvider>
     );
   }
 

@@ -21,16 +21,19 @@ import { useInsightsFetch } from '../../hooks/useInsightsFetch';
 const COLORS = ['#008060', '#5C6AC4', '#006FBB', '#47C1BF', '#FFC96B', '#DC5E63', '#9C6ADE', '#F49342', '#50B83C', '#DE3618'];
 
 function formatCurrency(value) {
+  const num = Number(value);
   return new Intl.NumberFormat('en-US', {
     style: 'currency',
     currency: 'USD',
     minimumFractionDigits: 0,
     maximumFractionDigits: 0,
-  }).format(value);
+  }).format(Number.isFinite(num) ? num : 0);
 }
 
 function formatPercent(value) {
-  return `${value >= 0 ? '+' : ''}${value.toFixed(1)}%`;
+  const num = Number(value);
+  const safe = Number.isFinite(num) ? num : 0;
+  return `${safe >= 0 ? '+' : ''}${safe.toFixed(1)}%`;
 }
 
 function formatLocalDate(date) {
@@ -44,16 +47,12 @@ function formatLocalDate(date) {
 export default function OrdersReportContent() {
   const { getSalesRevenue, getRefundsCancellations, getOrderStatus, getOrderTrends } = useInsightsFetch();
   const [selectedReport, setSelectedReport] = useState('salesRevenue');
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [reportData, setReportData] = useState(null);
   const [fetchCounter, setFetchCounter] = useState(0); // Force re-fetch trigger
 
-  const today = new Date();
-  const [dateRange, setDateRange] = useState({
-    start: new Date(today.getFullYear(), today.getMonth(), today.getDate() - 30),
-    end: today,
-  });
+  const [dateRange, setDateRange] = useState(null);
 
   const reportOptions = [
     { label: '📊 Sales & Revenue', value: 'salesRevenue' },
@@ -63,21 +62,25 @@ export default function OrdersReportContent() {
   ];
 
   const handleReportChange = (value) => {
+    setReportData(null);
+    setLoading(true);
     setSelectedReport(value);
     setFetchCounter(c => c + 1); // Trigger re-fetch
   };
 
   const handleDateRangeChange = (newDateRange) => {
+    setLoading(true);
     setDateRange(newDateRange);
     setFetchCounter(c => c + 1); // Trigger re-fetch
   };
 
-  // Convert dates to local YYYY-MM-DD strings (avoids UTC shift for midnight dates)
-  const startDateStr = formatLocalDate(dateRange.start);
-  const endDateStr = formatLocalDate(dateRange.end);
+  // Convert dates to local YYYY-MM-DD strings once DateRangePicker initializes in shop timezone
+  const startDateStr = dateRange ? formatLocalDate(dateRange.start) : null;
+  const endDateStr = dateRange ? formatLocalDate(dateRange.end) : null;
 
   // Fetch report data when report type, date range, or counter changes
   useEffect(() => {
+    if (!startDateStr || !endDateStr) return;
     let isMounted = true;
     
     const fetchData = async () => {
@@ -176,7 +179,7 @@ export default function OrdersReportContent() {
           <Card>
             <BlockStack gap="100">
               <Text variant="bodySm" tone="subdued">Orders</Text>
-              <Text variant="headingLg">{ordersCount.toLocaleString()}</Text>
+              <Text variant="headingLg">{(ordersCount ?? 0).toLocaleString()}</Text>
             </BlockStack>
           </Card>
           <Card>
